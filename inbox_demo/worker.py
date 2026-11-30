@@ -1,0 +1,59 @@
+"""Обработчик очереди: claim → LLM → suggestion → done."""
+from __future__ import annotations
+
+import argparse
+import logging
+import time
+
+from .conversations import list_messages, save_suggestion, set_pipeline_stage
+from .db import init_db
+from .llm import build_provider, format_transcript
+from .message_queue import claim_queue, set_queue_status
+
+log = logging.getLogger("inbox_demo.worker")
+
+
+def process_batch(limit: int = 20) -> int:
+    provider = build_provider()
+    items = claim_queue(limit=limit)
+    done = 0
+    for item in items:
+        qid = int(item["queue_id"])
+        conv_id = int(item["conversation_id"])
+        try:
+            messages = list_messages(conv_id)
+            transcript = format_transcript(messages)
+            stage = str(item.get("pipeline_stage") or "new")
+            result = provider.suggest(transcript, pipeline_stage=stage)
+            save_suggestion(conv_id, qid, result.text, result.provider)
+            if stage == "new" and "?" in (item.get("message_text") or ""):
+                set_pipeline_stage(conv_id, "qualified")
+            set_queue_status(qid, "done", note=f"provider={result.provider}")
+            done += 1
+        except Exception as exc:
+            log.exception("queue %s failed", qid)
+            set_queue_status(qid, "failed", note=str(exc)[:500])
+    return done
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    parser = argparse.ArgumentParser(description="Process message_queue batch")
+    parser.add_argument("--once", action="store_true", help="single batch and exit")
+    parser.add_argument("--interval", type=float, default=5.0, help="poll seconds in loop mode")
+    parser.add_argument("--limit", type=int, default=20)
+    args = parser.parse_args()
+    init_db()
+    if args.once:
+        n = process_batch(args.limit)
+        log.info("processed %s items", n)
+        return
+    while True:
+        n = process_batch(args.limit)
+        if n:
+            log.info("processed %s items", n)
+        time.sleep(max(0.5, args.interval))
+
+
+if __name__ == "__main__":
+    main()

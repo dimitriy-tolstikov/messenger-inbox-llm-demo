@@ -1,53 +1,93 @@
-# Messenger inbox + LLM reply suggestions (demo)
+# Messenger Inbox & LLM Sales Assistant
 
-Упрощённый **публичный срез** идей из личного event-driven ассистента (приватный репозиторий):
-единый инбокс входящих сообщений, очередь обработки, HTTP-хуки, подсказки ответов через LLM API.
+Backend для **единого инбокса** переписок (Telegram, VK, Max и др.) и **подсказок ответов менеджеру** через LLM API.  
+Стек: Python 3.11, FastAPI, SQLite, httpx, pytest.
 
-Собран под демонстрацию навыков для CRM/продаж в мессенджерах: карточка диалога, воронка статусов, прототип «подсказки менеджеру».
+Подходит как референс для CRM с мессенджерами: карточка клиента, история диалога, очередь событий, асинхронная обработка, API подсказок перед автоответом.
 
-**Не входит:** персональные данные, промпты, `workspace/`, конфиги продакшена, интеграции с hh/почтой/VacancyMonitor.
+## Возможности
 
-## Стек
+- **Вебхуки** входящих сообщений с токеном и идемпотентностью по `external_id`
+- **Очередь обработки** со статусами `pending → processing → done | skipped | failed`, reclaim зависших `processing`
+- **Claim батчами** одним SQL (`UPDATE … RETURNING`), как в high-load event-driven сервисах
+- **Воронка сделки** на диалоге: `new → qualified → offer → won | lost`
+- **LLM-подсказки** — mock для демо или OpenAI-compatible API
+- **Worker** — забирает очередь, пишет подсказку в БД, закрывает задачу
+- **REST** для операторской панели: диалоги, история, ручной запрос подсказки
 
-- Python 3.11+
-- SQLite (очередь и история диалогов)
-- FastAPI (вебхуки + REST для операторского UI)
-- httpx (вызов LLM API; в демо — mock-провайдер)
-- pytest
+## Архитектура
+
+```
+Мессенджер ──POST /hooks/inbound──► FastAPI
+                                      │
+                    ┌─────────────────┼─────────────────┐
+                    ▼                 ▼                 ▼
+              conversations      messages        message_queue
+                    │                 │                 │
+                    └──────── transcript ────────► worker /api/suggest
+                                                      │
+                                                      ▼
+                                                 suggestions
+```
 
 ## Быстрый старт
 
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install -e ".[dev]"
-cp .env.example .env   # опционально: OPENAI_API_KEY для живых подсказок
+export HOOK_TOKEN=dev-secret          # заголовок X-Hook-Token
 .venv/bin/uvicorn inbox_demo.api:app --reload --port 8080
 ```
 
-```bash
-# входящее сообщение (как вебхук мессенджера)
-curl -s -X POST http://127.0.0.1:8080/hooks/inbound-message \
-  -H 'Content-Type: application/json' \
-  -H 'X-Demo-Token: dev-token-change-me' \
-  -d '{"channel":"telegram","customer_id":"c-42","text":"Сколько стоит доставка в Казань?"}'
+Во втором терминале — воркер очереди:
 
-# подсказка ответа менеджеру
-curl -s -X POST http://127.0.0.1:8080/api/suggest-reply \
-  -H 'Content-Type: application/json' \
-  -d '{"conversation_id":1}'
+```bash
+.venv/bin/python -m inbox_demo.worker --once
 ```
 
-Тесты: `.venv/bin/python -m pytest -q`
+Пример вебхука:
 
-## Архитектура (кратко)
+```bash
+curl -s -X POST http://127.0.0.1:8080/hooks/inbound-message \
+  -H 'Content-Type: application/json' \
+  -H 'X-Hook-Token: dev-secret' \
+  -d '{
+    "channel": "vk",
+    "customer_id": "vk-100500",
+    "external_id": "msg-1",
+    "text": "Сколько стоит доставка в Казань?"
+  }'
+```
 
-| Модуль | Роль |
-|--------|------|
-| `conversation_queue.py` | Очередь `pending → processing → done` (паттерн из production hook-очереди) |
-| `api.py` | Авторизованные хуки + API подсказок |
-| `llm.py` | Интерфейс провайдера, mock и OpenAI-compatible реализация |
-| `store.py` | Диалоги, сообщения, SQLite |
+Подсказка для оператора:
 
-## Лицензия
+```bash
+curl -s http://127.0.0.1:8080/api/conversations/1/suggest-reply
+```
 
-MIT — можно смотреть и цитировать в откликах; не использовать как готовый прод без доработки.
+Живой LLM (опционально): `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL` — см. `.env.example`.
+
+## API (основное)
+
+| Метод | Путь | Назначение |
+|-------|------|------------|
+| GET | `/health` | Статус + счётчики очереди |
+| POST | `/hooks/inbound-message` | Входящее сообщение (auth) |
+| GET | `/api/conversations` | Список диалогов |
+| GET | `/api/conversations/{id}/messages` | История |
+| POST | `/api/conversations/{id}/suggest-reply` | Подсказка LLM |
+| GET | `/api/queue` | Страница очереди |
+| POST | `/api/queue/claim` | Забрать batch (auth) |
+| POST | `/api/queue/{id}/status` | Смена статуса (auth) |
+
+## Тесты
+
+```bash
+.venv/bin/python -m pytest -q
+```
+
+## Автор
+
+Димитрий Толстиков — Python backend, интеграции, LLM в продакшен-контурах.
+
+MIT License.

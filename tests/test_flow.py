@@ -3,43 +3,66 @@ import os
 import pytest
 from fastapi.testclient import TestClient
 
-os.environ.setdefault("DEMO_HOOK_TOKEN", "test-token")
+os.environ.setdefault("HOOK_TOKEN", "test-token")
 
 from inbox_demo.api import app  # noqa: E402
 from inbox_demo.db import init_db  # noqa: E402
+from inbox_demo.worker import process_batch  # noqa: E402
 
 
 @pytest.fixture()
 def client(tmp_path, monkeypatch):
     db = tmp_path / "test.db"
     monkeypatch.setenv("DEMO_DB_PATH", str(db))
+    monkeypatch.setenv("HOOK_TOKEN", "test-token")
     init_db()
     with TestClient(app) as c:
         yield c
 
 
-def test_inbound_and_suggest(client: TestClient):
+def test_inbound_idempotent(client: TestClient):
+    payload = {
+        "channel": "vk",
+        "customer_id": "u1",
+        "external_id": "ext-1",
+        "text": "Доставка в Казань?",
+    }
+    r1 = client.post(
+        "/hooks/inbound-message",
+        headers={"X-Hook-Token": "test-token"},
+        json=payload,
+    )
+    assert r1.status_code == 200
+    assert r1.json()["duplicate"] is False
+    r2 = client.post(
+        "/hooks/inbound-message",
+        headers={"X-Hook-Token": "test-token"},
+        json=payload,
+    )
+    assert r2.status_code == 200
+    assert r2.json()["duplicate"] is True
+
+
+def test_worker_and_suggest(client: TestClient):
     r = client.post(
         "/hooks/inbound-message",
-        headers={"X-Demo-Token": "test-token"},
-        json={"channel": "telegram", "customer_id": "u1", "text": "Доставка в Казань?"},
+        headers={"X-Hook-Token": "test-token"},
+        json={"channel": "telegram", "customer_id": "u2", "text": "Сколько стоит?"},
     )
-    assert r.status_code == 200
     conv_id = r.json()["conversation_id"]
+    assert process_batch() == 1
+    s = client.post(f"/api/conversations/{conv_id}/suggest-reply")
+    assert s.status_code == 200
+    assert s.json()["cached"] is True
+    assert "provider" in s.json()
 
-    r2 = client.post("/api/suggest-reply", json={"conversation_id": conv_id})
-    assert r2.status_code == 200
-    data = r2.json()
-    assert data["provider"] == "mock"
-    assert "достав" in data["suggestion"].lower() or "уточн" in data["suggestion"].lower()
 
-
-def test_claim_queue(client: TestClient):
+def test_queue_claim(client: TestClient):
     client.post(
         "/hooks/inbound-message",
-        headers={"X-Demo-Token": "test-token"},
-        json={"channel": "vk", "customer_id": "u2", "text": "Привет"},
+        headers={"X-Hook-Token": "test-token"},
+        json={"channel": "max", "customer_id": "u3", "text": "Привет"},
     )
-    r = client.get("/api/queue/claim", headers={"X-Demo-Token": "test-token"})
-    assert r.status_code == 200
-    assert r.json()["count"] >= 1
+    claimed = client.post("/api/queue/claim", headers={"X-Hook-Token": "test-token"}, params={"limit": 5})
+    assert claimed.status_code == 200
+    assert claimed.json()["count"] >= 1

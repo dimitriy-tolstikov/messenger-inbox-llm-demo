@@ -1,17 +1,17 @@
 from __future__ import annotations
 
-import os
 import sqlite3
 from contextlib import contextmanager
-from pathlib import Path
 
-_DEFAULT_DB = Path(__file__).resolve().parent.parent / "data" / "demo.db"
+from .config import db_path
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS conversations (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     channel TEXT NOT NULL,
     customer_id TEXT NOT NULL,
+    pipeline_stage TEXT NOT NULL DEFAULT 'new'
+        CHECK (pipeline_stage IN ('new', 'qualified', 'offer', 'won', 'lost')),
     status TEXT NOT NULL DEFAULT 'open'
         CHECK (status IN ('open', 'closed')),
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -23,9 +23,13 @@ CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     conversation_id INTEGER NOT NULL REFERENCES conversations(id),
     direction TEXT NOT NULL CHECK (direction IN ('inbound', 'outbound')),
+    external_id TEXT,
     text TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_external
+    ON messages(conversation_id, external_id)
+    WHERE external_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, id);
 
 CREATE TABLE IF NOT EXISTS message_queue (
@@ -39,14 +43,17 @@ CREATE TABLE IF NOT EXISTS message_queue (
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_queue_pending ON message_queue(status, id);
+
+CREATE TABLE IF NOT EXISTS suggestions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    queue_id INTEGER REFERENCES message_queue(id),
+    conversation_id INTEGER NOT NULL REFERENCES conversations(id),
+    text TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_suggestions_conv ON suggestions(conversation_id, id);
 """
-
-
-def db_path() -> Path:
-    raw = os.environ.get("DEMO_DB_PATH", "").strip()
-    if raw:
-        return Path(raw)
-    return _DEFAULT_DB
 
 
 def connect() -> sqlite3.Connection:

@@ -1,22 +1,28 @@
 from __future__ import annotations
 
-import os
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
-from .conversation_queue import claim_pending, count_pending, enqueue_message, set_queue_status
+from .config import hook_token
+from .conversations import (
+    get_conversation,
+    ingest_inbound,
+    list_conversations,
+    list_messages,
+    set_pipeline_stage,
+)
 from .db import init_db
-from .llm import build_provider, format_transcript
-from .store import add_message, get_conversation, get_or_create_conversation, list_messages
+from .message_queue import claim_queue, count_pending, list_page, set_queue_status, status_counts
+from .suggestions import suggest_for_conversation, suggest_for_conversation_cached
+from .token_auth import token_matches
 
-TOKEN_HEADER = "X-Demo-Token"
+TOKEN_HEADER = "X-Hook-Token"
 
 
-def _check_token(x_demo_token: str | None = Header(default=None)) -> None:
-    expected = os.environ.get("DEMO_HOOK_TOKEN", "dev-token-change-me").strip()
-    if not x_demo_token or x_demo_token.strip() != expected:
+def require_hook_token(x_hook_token: str | None = Header(default=None)) -> None:
+    if not token_matches((x_hook_token or "").strip(), hook_token()):
         raise HTTPException(status_code=401, detail="unauthorized")
 
 
@@ -24,10 +30,16 @@ class InboundMessage(BaseModel):
     channel: str = Field(..., examples=["telegram", "vk", "max"])
     customer_id: str
     text: str
+    external_id: str | None = None
 
 
-class SuggestRequest(BaseModel):
-    conversation_id: int
+class PipelinePatch(BaseModel):
+    stage: str
+
+
+class QueueStatusBody(BaseModel):
+    status: str
+    note: str = ""
 
 
 @asynccontextmanager
@@ -36,53 +48,87 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="Messenger Inbox LLM Demo", version="0.1.0", lifespan=lifespan)
+app = FastAPI(
+    title="Messenger Inbox & LLM Sales Assistant",
+    version="0.2.0",
+    lifespan=lifespan,
+)
 
 
 @app.get("/health")
 def health() -> dict:
-    return {"ok": True, "pending_queue": count_pending()}
+    return {"ok": True, "pending_queue": count_pending(), "queue": status_counts()}
 
 
-@app.post("/hooks/inbound-message", dependencies=[Depends(_check_token)])
+@app.post("/hooks/inbound-message", dependencies=[Depends(require_hook_token)])
 def inbound_message(body: InboundMessage) -> dict:
-    conv_id = get_or_create_conversation(body.channel, body.customer_id)
-    msg_id = add_message(conv_id, "inbound", body.text)
-    qid = enqueue_message(conv_id, msg_id)
-    return {
-        "conversation_id": conv_id,
-        "message_id": msg_id,
-        "queue_id": qid,
-    }
+    try:
+        return ingest_inbound(body.channel, body.customer_id, body.text, body.external_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@app.post("/api/suggest-reply")
-def suggest_reply(body: SuggestRequest) -> dict:
-    conv = get_conversation(body.conversation_id)
-    if conv is None:
+@app.get("/api/conversations")
+def api_list_conversations(limit: int = 50, offset: int = 0) -> dict:
+    return list_conversations(limit=limit, offset=offset)
+
+
+@app.get("/api/conversations/{conversation_id}")
+def api_get_conversation(conversation_id: int) -> dict:
+    row = get_conversation(conversation_id)
+    if row is None:
         raise HTTPException(status_code=404, detail="conversation_not_found")
-    messages = list_messages(body.conversation_id)
-    if not messages:
-        raise HTTPException(status_code=400, detail="no_messages")
-    provider = build_provider()
-    result = provider.suggest(format_transcript(messages))
-    return {
-        "conversation_id": body.conversation_id,
-        "channel": conv["channel"],
-        "customer_id": conv["customer_id"],
-        "suggestion": result.text,
-        "provider": result.provider,
-    }
+    return row
 
 
-@app.get("/api/queue/claim")
-def api_claim(limit: int = 20, _: None = Depends(_check_token)) -> dict:
-    items = claim_pending(limit=limit)
+@app.get("/api/conversations/{conversation_id}/messages")
+def api_messages(conversation_id: int, limit: int = 50) -> dict:
+    if get_conversation(conversation_id) is None:
+        raise HTTPException(status_code=404, detail="conversation_not_found")
+    return {"items": list_messages(conversation_id, limit=limit)}
+
+
+@app.post("/api/conversations/{conversation_id}/suggest-reply")
+def api_suggest(conversation_id: int) -> dict:
+    try:
+        return suggest_for_conversation_cached(conversation_id)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="conversation_not_found") from None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.patch("/api/conversations/{conversation_id}/pipeline")
+def api_pipeline(conversation_id: int, body: PipelinePatch) -> dict:
+    try:
+        row = set_pipeline_stage(conversation_id, body.stage)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if row is None:
+        raise HTTPException(status_code=404, detail="conversation_not_found")
+    return row
+
+
+@app.get("/api/queue")
+def api_queue_page(status: str | None = None, limit: int = 50, offset: int = 0) -> dict:
+    try:
+        return list_page(status=status, limit=limit, offset=offset)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/queue/claim", dependencies=[Depends(require_hook_token)])
+def api_claim(limit: int = 20) -> dict:
+    items = claim_queue(limit=limit)
     return {"count": len(items), "items": items}
 
 
-@app.post("/api/queue/{queue_id}/done", dependencies=[Depends(_check_token)])
-def api_queue_done(queue_id: int, note: str = "") -> dict:
-    if not set_queue_status(queue_id, "done", note):
+@app.post("/api/queue/{queue_id}/status", dependencies=[Depends(require_hook_token)])
+def api_queue_status(queue_id: int, body: QueueStatusBody) -> dict:
+    try:
+        row = set_queue_status(queue_id, body.status, body.note)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if row is None:
         raise HTTPException(status_code=404, detail="queue_item_not_found")
-    return {"ok": True, "queue_id": queue_id}
+    return row
