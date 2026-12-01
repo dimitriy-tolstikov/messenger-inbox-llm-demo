@@ -1,0 +1,39 @@
+[
+  {
+    "channel": "vk",
+    "customer_id": "vk-anon-101",
+    "pipeline_stage": "qualified",
+    "messages": [
+      {"direction": "inbound", "external_id": "vk-101-1", "text": "Здравствуйте! Сколько стоит гравировка имени на циферблате?"},
+      {"direction": "outbound", "text": "Добрый день! Гравировка входит в ряд комплектаций — уточню по модели."},
+      {"direction": "inbound", "external_id": "vk-101-2", "text": "Интересует модель с датой, доставка в Казань."}
+    ]
+  },
+  {
+    "channel": "max",
+    "customer_id": "max-anon-204",
+    "pipeline_stage": "offer",
+    "messages": [
+      {"direction": "inbound", "external_id": "max-204-1", "text": "Можно ли сделать часы с инициалами и тёмным ремешком?"},
+      {"direction": "outbound", "text": "Да, кастом по инициалам доступен. Пришлю варианты ремешков."},
+      {"direction": "inbound", "external_id": "max-204-2", "text": "Ок, пришлите коммерческое предложение и срок изготовления."}
+    ]
+  },
+  {
+    "channel": "vk",
+    "customer_id": "vk-anon-318",
+    "pipeline_stage": "new",
+    "messages": [
+      {"direction": "inbound", "external_id": "vk-318-1", "text": "Доставка в Казань сколько по срокам и цене?"}
+    ]
+  },
+  {
+    "channel": "max",
+    "customer_id": "max-anon-412",
+    "pipeline_stage": "new",
+    "messages": [
+      {"direction": "inbound", "external_id": "max-412-1", "text": "Привет! Есть ли подарочная упаковка к именным часам?"},
+      {"direction": "inbound", "external_id": "max-412-2", "text": "И можно ли оплатить частями?"}
+    ]
+  }
+]

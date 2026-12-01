@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .config import hook_token
@@ -15,10 +18,12 @@ from .conversations import (
 )
 from .db import init_db
 from .message_queue import claim_queue, count_pending, list_page, set_queue_status, status_counts
-from .suggestions import suggest_for_conversation, suggest_for_conversation_cached
+from .metrics import collect_metrics
+from .suggestions import suggest_for_conversation_cached
 from .token_auth import token_matches
 
 TOKEN_HEADER = "X-Hook-Token"
+STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
 def require_hook_token(x_hook_token: str | None = Header(default=None)) -> None:
@@ -27,7 +32,7 @@ def require_hook_token(x_hook_token: str | None = Header(default=None)) -> None:
 
 
 class InboundMessage(BaseModel):
-    channel: str = Field(..., examples=["telegram", "vk", "max"])
+    channel: str = Field(..., examples=["vk", "max", "telegram"])
     customer_id: str
     text: str
     external_id: str | None = None
@@ -50,7 +55,11 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="Messenger Inbox & LLM Sales Assistant",
-    version="0.2.0",
+    version="0.3.0",
+    description=(
+        "Прототип единого инбокса мессенджеров и ИИ-подсказок ответов менеджеру. "
+        "Не полноценная CRM: без реальных адаптеров VK/Max и без биллинга."
+    ),
     lifespan=lifespan,
 )
 
@@ -58,6 +67,11 @@ app = FastAPI(
 @app.get("/health")
 def health() -> dict:
     return {"ok": True, "pending_queue": count_pending(), "queue": status_counts()}
+
+
+@app.get("/api/metrics")
+def api_metrics() -> dict:
+    return collect_metrics()
 
 
 @app.post("/hooks/inbound-message", dependencies=[Depends(require_hook_token)])
@@ -132,3 +146,15 @@ def api_queue_status(queue_id: int, body: QueueStatusBody) -> dict:
     if row is None:
         raise HTTPException(status_code=404, detail="queue_item_not_found")
     return row
+
+
+@app.get("/")
+def operator_ui() -> FileResponse:
+    index = STATIC_DIR / "index.html"
+    if not index.is_file():
+        raise HTTPException(status_code=404, detail="ui_not_found")
+    return FileResponse(index)
+
+
+if STATIC_DIR.is_dir():
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")

@@ -50,10 +50,15 @@ CREATE TABLE IF NOT EXISTS suggestions (
     conversation_id INTEGER NOT NULL REFERENCES conversations(id),
     text TEXT NOT NULL,
     provider TEXT NOT NULL,
+    anchor_message_id INTEGER REFERENCES messages(id),
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_suggestions_conv ON suggestions(conversation_id, id);
 """
+
+_MIGRATIONS = (
+    "ALTER TABLE suggestions ADD COLUMN anchor_message_id INTEGER REFERENCES messages(id)",
+)
 
 
 def connect() -> sqlite3.Connection:
@@ -86,3 +91,9 @@ def session(conn: sqlite3.Connection | None = None):
 def init_db(conn: sqlite3.Connection | None = None) -> None:
     with session(conn) as c:
         c.executescript(SCHEMA)
+        for sql in _MIGRATIONS:
+            try:
+                c.execute(sql)
+            except sqlite3.OperationalError as exc:
+                if "duplicate column" not in str(exc).lower():
+                    raise

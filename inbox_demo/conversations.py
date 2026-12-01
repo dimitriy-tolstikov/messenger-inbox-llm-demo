@@ -183,6 +183,21 @@ def set_pipeline_stage(
         return get_conversation(conversation_id, c)
 
 
+def latest_message_id(
+    conversation_id: int, conn: sqlite3.Connection | None = None
+) -> int | None:
+    with session(conn) as c:
+        row = c.execute(
+            """
+            SELECT id FROM messages
+            WHERE conversation_id = ?
+            ORDER BY id DESC LIMIT 1
+            """,
+            (conversation_id,),
+        ).fetchone()
+        return int(row["id"]) if row else None
+
+
 def save_suggestion(
     conversation_id: int,
     queue_id: int | None,
@@ -191,12 +206,22 @@ def save_suggestion(
     conn: sqlite3.Connection | None = None,
 ) -> int:
     with session(conn) as c:
+        anchor = c.execute(
+            """
+            SELECT id FROM messages
+            WHERE conversation_id = ?
+            ORDER BY id DESC LIMIT 1
+            """,
+            (conversation_id,),
+        ).fetchone()
+        anchor_id = int(anchor["id"]) if anchor else None
         cur = c.execute(
             """
-            INSERT INTO suggestions (queue_id, conversation_id, text, provider)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO suggestions
+                (queue_id, conversation_id, text, provider, anchor_message_id)
+            VALUES (?, ?, ?, ?, ?)
             """,
-            (queue_id, conversation_id, text, provider),
+            (queue_id, conversation_id, text, provider, anchor_id),
         )
         return int(cur.lastrowid)
 
@@ -212,3 +237,4 @@ def latest_suggestion(conversation_id: int, conn: sqlite3.Connection | None = No
             (conversation_id,),
         ).fetchone()
         return dict(row) if row else None
+

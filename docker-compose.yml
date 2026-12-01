@@ -1,0 +1,46 @@
+services:
+  seed:
+    build: .
+    environment:
+      DEMO_DB_PATH: /data/inbox.db
+    volumes:
+      - inbox-data:/data
+    command: ["python", "-m", "inbox_demo.seed"]
+    restart: "no"
+
+  api:
+    build: .
+    ports:
+      - "8080:8080"
+    environment:
+      HOOK_TOKEN: ${HOOK_TOKEN:-dev-secret}
+      DEMO_DB_PATH: /data/inbox.db
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://api.openai.com/v1}
+      LLM_MODEL: ${LLM_MODEL:-gpt-4o-mini}
+    volumes:
+      - inbox-data:/data
+    command: ["uvicorn", "inbox_demo.api:app", "--host", "0.0.0.0", "--port", "8080"]
+    depends_on:
+      seed:
+        condition: service_completed_successfully
+
+  worker:
+    build: .
+    environment:
+      HOOK_TOKEN: ${HOOK_TOKEN:-dev-secret}
+      DEMO_DB_PATH: /data/inbox.db
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://api.openai.com/v1}
+      LLM_MODEL: ${LLM_MODEL:-gpt-4o-mini}
+    volumes:
+      - inbox-data:/data
+    command: ["python", "-m", "inbox_demo.worker", "--interval", "3"]
+    depends_on:
+      seed:
+        condition: service_completed_successfully
+      api:
+        condition: service_started
+
+volumes:
+  inbox-data:
