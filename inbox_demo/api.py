@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -17,17 +18,23 @@ from .conversations import (
     set_pipeline_stage,
 )
 from .db import init_db
+from .logging_config import configure_logging, log_event
 from .message_queue import claim_queue, count_pending, list_page, set_queue_status, status_counts
 from .metrics import collect_metrics
 from .suggestions import suggest_for_conversation_cached
 from .token_auth import token_matches
 
+configure_logging()
+
 TOKEN_HEADER = "X-Hook-Token"
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+log = logging.getLogger("inbox_demo.api")
 
 
 def require_hook_token(x_hook_token: str | None = Header(default=None)) -> None:
     if not token_matches((x_hook_token or "").strip(), hook_token()):
+        log_event(log, "webhook_rejected", level=logging.WARNING, reason="unauthorized")
         raise HTTPException(status_code=401, detail="unauthorized")
 
 
@@ -77,9 +84,18 @@ def api_metrics() -> dict:
 @app.post("/hooks/inbound-message", dependencies=[Depends(require_hook_token)])
 def inbound_message(body: InboundMessage) -> dict:
     try:
-        return ingest_inbound(body.channel, body.customer_id, body.text, body.external_id)
+        result = ingest_inbound(body.channel, body.customer_id, body.text, body.external_id)
     except ValueError as exc:
+        log_event(
+            log, "webhook_rejected", level=logging.WARNING, reason="invalid_message",
+            channel=body.channel, text_len=len(body.text), error_type=type(exc).__name__,
+        )
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    log_event(
+        log, "webhook_received", channel=body.channel, text_len=len(body.text),
+        conversation_id=result.get("conversation_id"), duplicate=bool(result.get("duplicate")),
+    )
+    return result
 
 
 @app.get("/api/conversations")

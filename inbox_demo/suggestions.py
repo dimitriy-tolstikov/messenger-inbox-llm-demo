@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timezone
 
 from .conversations import (
@@ -10,6 +11,9 @@ from .conversations import (
     save_suggestion,
 )
 from .llm import build_provider, format_transcript
+from .logging_config import log_event
+
+log = logging.getLogger("inbox_demo.suggestions")
 
 
 def _parse_sqlite_ts(value: str) -> datetime:
@@ -56,11 +60,27 @@ def suggest_for_conversation(conversation_id: int) -> dict:
     if not messages:
         raise ValueError("no_messages")
     provider = build_provider()
-    result = provider.suggest(
-        format_transcript(messages),
-        pipeline_stage=str(conv.get("pipeline_stage") or "new"),
-    )
+    transcript = format_transcript(messages)
+    try:
+        result = provider.suggest(
+            transcript,
+            pipeline_stage=str(conv.get("pipeline_stage") or "new"),
+        )
+    except Exception as exc:
+        log_event(
+            log, "suggestion_generated", level=logging.WARNING,
+            conversation_id=conversation_id, channel=str(conv.get("channel") or ""),
+            transcript_len=len(transcript), success=False, error_type=type(exc).__name__,
+        )
+        raise
     sid = save_suggestion(conversation_id, None, result.text, result.provider)
+    # Только метаданные: без текста сообщения/подсказки (provider несёт модель, напр. openai:gpt-4o-mini).
+    log_event(
+        log, "suggestion_generated", conversation_id=conversation_id,
+        channel=str(conv.get("channel") or ""), provider=result.provider,
+        transcript_len=len(transcript), suggestion_len=len(result.text),
+        cached=False, success=True,
+    )
     return _suggestion_payload(conv, sid, result.text, result.provider, cached=False)
 
 
@@ -71,6 +91,11 @@ def suggest_for_conversation_cached(conversation_id: int, max_age_sec: int = 120
         raise LookupError("conversation_not_found")
     cached = latest_suggestion(conversation_id)
     if cached and _cache_is_fresh(cached, conversation_id, max_age_sec):
+        log_event(
+            log, "suggestion_generated", conversation_id=conversation_id,
+            channel=str(conv.get("channel") or ""), provider=str(cached["provider"]),
+            suggestion_len=len(str(cached["text"])), cached=True, success=True,
+        )
         return _suggestion_payload(
             conv,
             int(cached["id"]),

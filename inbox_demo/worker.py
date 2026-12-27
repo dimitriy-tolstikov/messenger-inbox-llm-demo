@@ -8,6 +8,7 @@ import time
 from .conversations import list_messages, save_suggestion, set_pipeline_stage
 from .db import init_db
 from .llm import build_provider, format_transcript
+from .logging_config import configure_logging, log_event
 from .message_queue import claim_queue, set_queue_status
 
 log = logging.getLogger("inbox_demo.worker")
@@ -45,15 +46,27 @@ def process_batch(limit: int = 20) -> int:
             if stage == "new" and "?" in (item.get("message_text") or ""):
                 set_pipeline_stage(conv_id, "qualified")
             set_queue_status(qid, "done", note=f"provider={result.provider}")
+            log_event(
+                log, "queue_item_done", queue_id=qid, conversation_id=conv_id,
+                channel=str(item.get("channel") or ""), provider=result.provider,
+                suggestion_len=len(result.text), transcript_len=len(transcript),
+            )
             done += 1
         except Exception as exc:
+            # Статуса dead в очереди нет (pending/processing/done/skipped/failed):
+            # терминальный провал — failed, отдельного события dead не вводим.
+            log_event(
+                log, "queue_item_failed", level=logging.ERROR, queue_id=qid,
+                conversation_id=conv_id, channel=str(item.get("channel") or ""),
+                error_type=type(exc).__name__,
+            )
             log.exception("queue %s failed", qid)
             set_queue_status(qid, "failed", note=str(exc)[:500])
     return done
 
 
 def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    configure_logging()
     parser = argparse.ArgumentParser(description="Process message_queue batch")
     parser.add_argument("--once", action="store_true", help="single batch and exit")
     parser.add_argument("--interval", type=float, default=5.0, help="poll seconds in loop mode")

@@ -17,6 +17,7 @@ import time
 
 from .config import get_setting, opencode_bin
 from .db import init_db, session
+from .logging_config import configure_logging
 
 log = logging.getLogger("inbox_demo.harness_worker")
 
@@ -202,7 +203,7 @@ def process_batch(model: str) -> int:
 
 
 def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
+    configure_logging()
     parser = argparse.ArgumentParser(description="Харнес-воркер opencode для Control UI")
     parser.add_argument("--once", action="store_true", help="один ход и выход")
     parser.add_argument("--interval", type=float, default=2.0)

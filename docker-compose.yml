@@ -7,6 +7,9 @@ services:
       - inbox-data:/data
     command: ["python", "-m", "inbox_demo.seed"]
     restart: "no"
+    # Не HTTP-процесс: образный HEALTHCHECK на /health к нему неприменим.
+    healthcheck:
+      test: ["NONE"]
 
   api:
     build: .
@@ -36,6 +39,8 @@ services:
     volumes:
       - inbox-data:/data
     command: ["python", "-m", "inbox_demo.worker", "--interval", "3"]
+    healthcheck:
+      test: ["NONE"]
     depends_on:
       seed:
         condition: service_completed_successfully

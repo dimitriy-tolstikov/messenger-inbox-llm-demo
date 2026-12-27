@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 from pathlib import Path
 
 from .conversations import (
@@ -12,6 +13,9 @@ from .conversations import (
     set_pipeline_stage,
 )
 from .db import init_db
+from .logging_config import configure_logging, log_event
+
+log = logging.getLogger("inbox_demo.seed")
 
 DEFAULT_FIXTURE = Path(__file__).resolve().parent.parent / "fixtures" / "sample_dialogs.json"
 
@@ -67,15 +71,18 @@ def seed_dialogs(path: Path | None = None, *, enqueue: bool = True) -> dict:
         if stage:
             set_pipeline_stage(conv_id, stage)
         created += 1
-    return {
+    summary = {
         "fixture": str(fixture_path),
         "dialogs": created,
         "messages": messages,
         "enqueue": enqueue,
     }
+    log_event(log, "seed_completed", dialogs=created, messages=messages, enqueue=enqueue)
+    return summary
 
 
 def main() -> None:
+    configure_logging()
     parser = argparse.ArgumentParser(description="Seed anonymized sample dialogs")
     parser.add_argument(
         "--fixture",
@@ -89,8 +96,7 @@ def main() -> None:
         help="do not put inbound messages on the processing queue",
     )
     args = parser.parse_args()
-    summary = seed_dialogs(args.fixture, enqueue=not args.no_enqueue)
-    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    seed_dialogs(args.fixture, enqueue=not args.no_enqueue)  # seed_completed — в логгере
 
 
 if __name__ == "__main__":
