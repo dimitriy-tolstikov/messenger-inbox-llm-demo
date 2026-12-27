@@ -54,6 +54,68 @@ CREATE TABLE IF NOT EXISTS suggestions (
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_suggestions_conv ON suggestions(conversation_id, id);
+
+CREATE TABLE IF NOT EXISTS chat_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    channel TEXT NOT NULL,
+    direction TEXT NOT NULL CHECK (direction IN ('in', 'out')),
+    text TEXT NOT NULL,
+    reply_to_id INTEGER REFERENCES chat_messages(id),
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_chat_channel ON chat_messages(channel, id);
+
+CREATE TABLE IF NOT EXISTS agent_turns (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    channel TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'running', 'done', 'failed', 'cancelled')),
+    session_id TEXT,
+    model TEXT NOT NULL DEFAULT '',
+    progress TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_turns_status ON agent_turns(status, id);
+
+CREATE TABLE IF NOT EXISTS usage_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    category TEXT NOT NULL,
+    category_label TEXT NOT NULL DEFAULT '',
+    provider TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    input_tokens INTEGER,
+    output_tokens INTEGER,
+    cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+    tokens_unknown INTEGER NOT NULL DEFAULT 1,
+    outcome TEXT NOT NULL DEFAULT 'ok',
+    duration_ms INTEGER,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS control_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS control_jobs (
+    id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL,
+    schedule TEXT NOT NULL,
+    text TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'cancelled'))
+);
+
+CREATE TABLE IF NOT EXISTS worker_state (
+    name TEXT PRIMARY KEY,
+    pid INTEGER,
+    heartbeat_at TEXT NOT NULL DEFAULT (datetime('now')),
+    info TEXT NOT NULL DEFAULT ''
+);
 """
 
 _MIGRATIONS = (
@@ -88,9 +150,20 @@ def session(conn: sqlite3.Connection | None = None):
             conn.close()
 
 
+_CONTROL_JOBS = (
+    (1, "process", "loop · poll 2s", "Харнес-воркер: ходы opencode из UI-чата", "active"),
+    (2, "process", "loop · poll 3s", "Воркер очереди сообщений: LLM-подсказки (mock/OpenAI)", "active"),
+)
+
+
 def init_db(conn: sqlite3.Connection | None = None) -> None:
     with session(conn) as c:
         c.executescript(SCHEMA)
+        c.executemany(
+            "INSERT OR IGNORE INTO control_jobs (id, kind, schedule, text, status)"
+            " VALUES (?, ?, ?, ?, ?)",
+            _CONTROL_JOBS,
+        )
         for sql in _MIGRATIONS:
             try:
                 c.execute(sql)

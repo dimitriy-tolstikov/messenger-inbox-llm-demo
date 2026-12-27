@@ -148,7 +148,7 @@ def api_queue_status(queue_id: int, body: QueueStatusBody) -> dict:
     return row
 
 
-@app.get("/")
+@app.get("/demo")
 def operator_ui() -> FileResponse:
     index = STATIC_DIR / "index.html"
     if not index.is_file():
@@ -158,3 +158,37 @@ def operator_ui() -> FileResponse:
 
 if STATIC_DIR.is_dir():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+# Control UI (SPA из ui/, адаптирован под демо) + его API.
+# Собранный фронт: ../ui/dist (npm run build в ui/). Нет dist — корень отдаёт
+# операторское демо из static/, чтобы голый `uvicorn inbox_demo.api:app` жил.
+from .control_api import router as _control_router  # noqa: E402
+
+app.include_router(_control_router)
+
+_UI_DIST = Path(__file__).resolve().parent.parent / "ui" / "dist"
+if _UI_DIST.is_dir():
+    _assets = _UI_DIST / "assets"
+    if _assets.is_dir():
+        app.mount("/assets", StaticFiles(directory=str(_assets)), name="ui-assets")
+
+    @app.get("/")
+    def spa_index() -> FileResponse:
+        index = _UI_DIST / "index.html"
+        if index.is_file():
+            return FileResponse(index)
+        raise HTTPException(status_code=404, detail="ui/dist/index.html missing")
+
+    @app.get("/{full_path:path}")
+    def spa_fallback(full_path: str) -> FileResponse:
+        if full_path.startswith(("api/", "static/", "assets/", "hooks/")) or full_path == "api":
+            raise HTTPException(status_code=404)
+        index = _UI_DIST / "index.html"
+        if index.is_file():
+            return FileResponse(index)
+        raise HTTPException(status_code=404, detail="ui/dist/index.html missing")
+else:
+
+    @app.get("/")
+    def root_fallback() -> FileResponse:
+        return operator_ui()

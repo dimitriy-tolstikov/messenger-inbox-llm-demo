@@ -8,4 +8,4 @@ data/
 *.db
 *.egg-info/
 dist/
-build/
+build/ui/node_modules/

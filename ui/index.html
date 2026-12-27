@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Inbox Control — демо мессенджер-инбокса</title>
+    <script>
+      (function () {
+        try {
+          var raw = localStorage.getItem("inbox_ui_display_prefs");
+          if (!raw) return;
+          var p = JSON.parse(raw);
+          if (p.theme === "light") document.documentElement.setAttribute("data-theme", "light");
+        } catch (_) {}
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="gate" class="gate hidden">
+      <div class="gate-card">
+        <h1>Inbox Control</h1>
+        <p>Токен из <code>INBOX_UI_TOKEN</code> (по умолчанию <code>dev-secret</code>)</p>
+        <input id="token-input" type="password" autocomplete="off" placeholder="Bearer token" />
+        <button id="token-save" type="button">Войти</button>
+        <p id="gate-error" class="error hidden"></p>
+      </div>
+    </div>
+    <div id="app" class="layout hidden">
+      <aside class="sidebar">
+        <div class="sidebar-brand">
+          <strong>Inbox Control</strong>
+        </div>
+        <nav class="nav" aria-label="Разделы">
+          <button type="button" data-view="queues" class="nav-btn active">Очереди</button>
+          <button type="button" data-view="chat" class="nav-btn">Чат</button>
+          <button type="button" data-view="agents" class="nav-btn">Агенты</button>
+          <button type="button" data-view="usage" class="nav-btn">Токены</button>
+          <button type="button" data-view="settings" class="nav-btn">Настройки</button>
+          <button type="button" data-view="status" class="nav-btn">Статус</button>
+        </nav>
+      </aside>
+      <div class="workspace">
+        <header class="section-bar">
+          <div class="section-bar-info">
+            <h1 id="section-title" class="section-title">Очереди</h1>
+            <p id="section-desc" class="section-desc muted">Сообщения мессенджеров, диалоги, подсказки и воркеры</p>
+          </div>
+          <div class="section-bar-actions" id="section-actions">
+            <button
+              type="button"
+              id="btn-refresh-queues"
+              class="section-action hidden"
+              data-section="queues"
+            >
+              Обновить
+            </button>
+            <button
+              type="button"
+              id="btn-chat-appearance"
+              class="section-action icon-btn hidden"
+              data-section="chat"
+              aria-label="Оформление чата"
+              title="Оформление чата"
+            >
+              <svg class="icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+                <path
+                  fill="currentColor"
+                  d="M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8m8.94 3a7.96 7.96 0 0 1 0 2l2.03 1.58a1 1 0 0 1 .24 1.31l-1.92 3.32a1 1 0 0 1-1.22.44l-2.39-.96a8.06 8.06 0 0 1-1.73 1l-.36 2.54a1 1 0 0 1-.99.86h-3.84a1 1 0 0 1-.99-.86l-.36-2.54a8.06 8.06 0 0 1-1.73-1l-2.39.96a1 1 0 0 1-1.22-.44L2.79 16.4a1 1 0 0 1 .24-1.31L5.06 13.5a7.96 7.96 0 0 1 0-2L3.03 9.92a1 1 0 0 1-.24-1.31l1.92-3.32a1 1 0 0 1 1.22-.44l2.39.96a8.06 8.06 0 0 1 1.73-1l.36-2.54A1 1 0 0 1 11.16 2h3.68a1 1 0 0 1 .99.86l.36 2.54a8.06 8.06 0 0 1 1.73 1l2.39-.96a1 1 0 0 1 1.22.44l1.92 3.32a1 1 0 0 1-.24 1.31L20.94 11a7.96 7.96 0 0 1 0 2Z"
+                />
+              </svg>
+            </button>
+            <button
+              type="button"
+              id="btn-chat-stop"
+              class="section-action btn-secondary hidden"
+              data-section="chat"
+              disabled
+            >
+              Стоп
+            </button>
+            <button type="button" id="btn-refresh-usage" class="section-action hidden" data-section="usage">
+              Обновить
+            </button>
+            <button type="button" id="btn-settings-save" class="section-action hidden" data-section="settings">
+              Сохранить
+            </button>
+            <button type="button" id="btn-mcp-recheck" class="section-action hidden" data-section="settings">
+              Проверить MCP
+            </button>
+            <button type="button" id="btn-refresh-status" class="section-action hidden" data-section="status">
+              Обновить
+            </button>
+            <button type="button" id="btn-stop-agent" class="section-action btn-secondary hidden" data-section="status">
+              Остановить ход
+            </button>
+          </div>
+          <span id="agent-badge" class="badge">…</span>
+          <button id="logout" type="button" class="link">Выйти</button>
+        </header>
+        <main id="main" class="main"></main>
+      </div>
+    </div>
+    <div
+      id="chat-prefs-modal"
+      class="ui-modal hidden"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Оформление чата"
+    >
+      <div class="ui-modal-backdrop" data-modal-close tabindex="-1"></div>
+      <div class="ui-modal-panel ui-modal-panel--prefs">
+        <header class="ui-modal-header">
+          <h2>Оформление чата</h2>
+          <button type="button" class="icon-btn icon-btn--ghost" data-modal-close aria-label="Закрыть">×</button>
+        </header>
+        <div id="chat-prefs-mount" class="ui-modal-body"></div>
+      </div>
+    </div>
+    <div
+      id="models-filter-modal"
+      class="ui-modal hidden"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Доступные модели"
+    >
+      <div class="ui-modal-backdrop" data-models-modal-close tabindex="-1"></div>
+      <div class="ui-modal-panel ui-modal-panel--models">
+        <header class="ui-modal-header">
+          <h2>Доступные модели</h2>
+          <button type="button" class="icon-btn icon-btn--ghost" data-models-modal-close aria-label="Закрыть">×</button>
+        </header>
+        <div id="models-filter-mount" class="ui-modal-body"></div>
+      </div>
+    </div>
+    <script src="/assets/app.js" type="module"></script>
+  </body>
+</html>

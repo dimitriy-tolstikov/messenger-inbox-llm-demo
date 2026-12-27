@@ -55,6 +55,27 @@ export HOOK_TOKEN=dev-secret
 
 UI: <http://127.0.0.1:8080/>
 
+### Control UI + харнес-воркер (opencode)
+
+Адаптированный под демо SPA из старшего проекта Assistent (`ui/` → сборка в
+`ui/dist`, раздаётся с `/`): очереди = сообщения/диалоги/подсказки демо,
+чат = каналы `general`/`sales`, «Агенты» = ходы харнес-воркера,
+«Токены» = журнал событий подсказок и ходов, «Настройки» = LLM + модель opencode.
+Токен входа: `INBOX_UI_TOKEN` (по умолчанию `dev-secret`).
+
+```bash
+cd ui && npm install && npm run build          # один раз; dist/ уже в репозитории
+HOOK_TOKEN=dev-secret INBOX_UI_TOKEN=dev-secret .venv/bin/python -m inbox_demo.seed
+HOOK_TOKEN=dev-secret INBOX_UI_TOKEN=dev-secret .venv/bin/uvicorn inbox_demo.api:app --port 18080
+# второй терминал — харнес-воркер (opencode run, сессия на канал чата):
+HOOK_TOKEN=dev-secret INBOX_UI_TOKEN=dev-secret .venv/bin/python -m inbox_demo.harness_worker
+# третий — воркер подсказок: .venv/bin/python -m inbox_demo.worker --interval 3
+```
+
+Control UI: <http://127.0.0.1:18080/> (токен `dev-secret`), старое операторское
+демо осталось на `/demo`. Бинарь/модель opencode: `INBOX_OPENCODE_BIN`,
+`INBOX_OPENCODE_MODEL` (или поле в «Настройках» UI).
+
 Воркер очереди (второй терминал):
 
 ```bash

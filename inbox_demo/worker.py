@@ -13,6 +13,22 @@ from .message_queue import claim_queue, set_queue_status
 log = logging.getLogger("inbox_demo.worker")
 
 
+def _heartbeat_suggest() -> None:
+    """Статус для Control UI (/api/status): pid + свежий heartbeat."""
+    import os
+
+    from .db import session
+
+    with session() as c:
+        c.execute(
+            "INSERT INTO worker_state (name, pid, heartbeat_at, info)"
+            " VALUES ('suggest-worker', ?, datetime('now'), 'queue worker')"
+            " ON CONFLICT(name) DO UPDATE SET pid = excluded.pid,"
+            " heartbeat_at = datetime('now'), info = excluded.info",
+            (os.getpid(),),
+        )
+
+
 def process_batch(limit: int = 20) -> int:
     provider = build_provider()
     items = claim_queue(limit=limit)
@@ -52,6 +68,7 @@ def main() -> None:
         n = process_batch(args.limit)
         if n:
             log.info("processed %s items", n)
+        _heartbeat_suggest()
         time.sleep(max(0.5, args.interval))
 
 
