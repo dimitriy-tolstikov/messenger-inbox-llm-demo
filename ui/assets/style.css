@@ -1951,3 +1951,9 @@ td.err {
   cursor: pointer;
 }
 .chat-context-menu button:hover { background: rgba(255,255,255,.08); }
+
+/* Портал-бар (portal-bar.js): фиксированная шапка 44px ужимает 100vh-лейаут */
+html.portal-bar-on .layout {
+  height: calc(100dvh - var(--portal-bar-h, 44px));
+  min-height: calc(100dvh - var(--portal-bar-h, 44px));
+}
