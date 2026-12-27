@@ -119,21 +119,30 @@ def _worker_fresh(name: str, max_age_sec: int = 30) -> dict | None:
 
 # ---------- чат ----------
 
-def _serialize_chat(row) -> dict:
+def _serialize_chat(row, reply_to=None) -> dict:
     out = {
         "id": row["id"], "channel": row["channel"], "direction": row["direction"],
         "text": row["text"], "reply_to_id": row["reply_to_id"], "created_at": row["created_at"],
         "voice": {"available": False, "legacy": False},
     }
-    if row["reply_to_id"]:
-        with session() as c:
-            t = c.execute("SELECT * FROM chat_messages WHERE id = ?", (row["reply_to_id"],)).fetchone()
-        out["reply_to"] = (
-            {"id": t["id"], "direction": t["direction"], "text": t["text"]} if t else None
-        )
-    else:
-        out["reply_to"] = None
+    out["reply_to"] = (
+        {"id": reply_to["id"], "direction": reply_to["direction"], "text": reply_to["text"]}
+        if reply_to else None
+    )
     return out
+
+
+def _serialize_chat_rows(rows) -> list[dict]:
+    """reply_to для всей страницы — одним запросом вместо N+1 (новое соединение на строку)."""
+    ids = sorted({r["reply_to_id"] for r in rows if r["reply_to_id"]})
+    by_id = {}
+    if ids:
+        with session() as c:
+            for t in c.execute(
+                f"SELECT * FROM chat_messages WHERE id IN ({','.join('?' * len(ids))})", ids
+            ):
+                by_id[t["id"]] = t
+    return [_serialize_chat(r, by_id.get(r["reply_to_id"]) if r["reply_to_id"] else None) for r in rows]
 
 
 @router.get("/api/chat/channels", dependencies=[Depends(verify_ui_token)])
@@ -181,18 +190,18 @@ def chat_messages(channel: str | None = None, after_id: int | None = None,
             has_more = bool(rows) and c.execute(
                 "SELECT 1 FROM chat_messages WHERE channel=? AND id<? LIMIT 1",
                 (slug, rows[0]["id"])).fetchone() is not None
-            return {**base, "items": [_serialize_chat(r) for r in rows], "has_more_before": has_more}
+            return {**base, "items": _serialize_chat_rows(rows), "has_more_before": has_more}
         if latest is not None:
             rows = c.execute(
                 "SELECT * FROM chat_messages WHERE channel=? ORDER BY id DESC LIMIT ?",
                 (slug, max(1, min(latest, lim)))).fetchall()
             rows = list(reversed(rows))
-            return {**base, "items": [_serialize_chat(r) for r in rows],
+            return {**base, "items": _serialize_chat_rows(rows),
                     "has_more_before": bool(rows)}
         rows = c.execute(
             "SELECT * FROM chat_messages WHERE channel=? AND id>? ORDER BY id ASC LIMIT ?",
             (slug, after_id or 0, lim)).fetchall()
-    return {**base, "items": [_serialize_chat(r) for r in rows]}
+    return {**base, "items": _serialize_chat_rows(rows)}
 
 
 class ChatSendBody(BaseModel):

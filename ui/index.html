@@ -4,6 +4,9 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Inbox Control — демо мессенджер-инбокса</title>
+    <!-- portal-theme.js ниже синхронный и блокирует парсинг: preconnect греет
+         DNS+TLS к portal.* параллельно с загрузкой HTML, иначе это +1 RTT-цепочка. -->
+    <link rel="preconnect" href="https://portal.tolstik.dev" />
     <script src="https://portal.tolstik.dev/portal-theme.js"></script>
     <!-- Портал-бар: канонический скрипт на portal.*; inbox за общим SSO -->
     <script src="https://portal.tolstik.dev/portal-bar.js?v=2" data-portal-bar defer></script>

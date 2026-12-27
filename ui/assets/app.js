@@ -2953,7 +2953,9 @@ async function tryBootstrap() {
     return;
   }
   try {
-    await api("/api/queues/summary");
+    // Без префетча /api/queues/summary: openApp->loadView->refreshQueuesView
+    // запрашивает его первым же делом — раньше был дубль, т.е. лишний
+    // последовательный RTT до первого экрана. 401 обрабатывает сам api().
     await openAppAtCurrentPath();
   } catch {
     showGate();

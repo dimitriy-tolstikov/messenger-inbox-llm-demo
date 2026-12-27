@@ -7,6 +7,7 @@ from pathlib import Path
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel, Field
 
 from .config import hook_token
@@ -70,10 +71,26 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# Статика SPA (196K JS) раньше отдавалась без сжатия и кэша: каждый заход —
+# повторная загрузка ассетов. GZipMiddleware + immutable-кэш для хешированных
+# /assets/* (имя файла меняется при пересборке) убирают оба расхода.
+app.add_middleware(GZipMiddleware, minimum_size=512)
+
+
+@app.middleware("http")
+async def _immutable_assets_cache(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith("/assets/"):
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    return response
+
 
 @app.get("/health")
 def health() -> dict:
-    return {"ok": True, "pending_queue": count_pending(), "queue": status_counts()}
+    # Healthcheck каждые 15s не должен писать в БД (requeue = UPDATE + lock):
+    # только чтение, воркер и так возвращает stale-processing в pending.
+    return {"ok": True, "pending_queue": count_pending(requeue=False),
+            "queue": status_counts(requeue=False)}
 
 
 @app.get("/api/metrics")

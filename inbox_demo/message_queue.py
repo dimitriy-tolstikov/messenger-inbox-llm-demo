@@ -28,19 +28,21 @@ def requeue_stale_processing(conn: sqlite3.Connection | None = None) -> int:
         return cur.rowcount
 
 
-def count_pending(conn: sqlite3.Connection | None = None) -> int:
+def count_pending(conn: sqlite3.Connection | None = None, *, requeue: bool = True) -> int:
     with session(conn) as c:
-        requeue_stale_processing(c)
+        if requeue:
+            requeue_stale_processing(c)
         row = c.execute(
             "SELECT COUNT(*) AS n FROM message_queue WHERE status = 'pending'"
         ).fetchone()
         return int(row["n"] if row else 0)
 
 
-def status_counts(conn: sqlite3.Connection | None = None) -> dict[str, int]:
+def status_counts(conn: sqlite3.Connection | None = None, *, requeue: bool = True) -> dict[str, int]:
     counts = {s: 0 for s in QUEUE_STATUSES}
     with session(conn) as c:
-        requeue_stale_processing(c)
+        if requeue:
+            requeue_stale_processing(c)
         for status, n in c.execute(
             "SELECT status, COUNT(*) FROM message_queue GROUP BY status"
         ).fetchall():
