@@ -37,7 +37,7 @@ jobs:
           tags: |
             type=sha,format=short,prefix=sha-
             type=raw,value=demo,enable=${{ github.ref == 'refs/heads/main' }}
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@v7
         with:
           context: .
           file: ./Dockerfile
