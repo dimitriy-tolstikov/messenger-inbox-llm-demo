@@ -48,7 +48,8 @@ def set_setting(key: str, value: str) -> None:
 
 
 def opencode_bin() -> str:
-    raw = get_setting("INBOX_OPENCODE_BIN", "").strip()
+    # Только env деплоя: UI-настройки (control_settings) бинарь не задают.
+    raw = os.environ.get("INBOX_OPENCODE_BIN", "").strip()
     if raw:
         return raw
     import shutil

@@ -44,20 +44,29 @@ def _slug(raw: str | None) -> str:
     return s if s in _SLUG_SET else "general"
 
 
+def _provided_token(x_assistent_token: str | None, authorization: str | None) -> str:
+    if authorization and authorization.lower().startswith("bearer "):
+        return authorization[7:].strip()
+    return (x_assistent_token or "").strip()
+
+
 def verify_ui_token(x_assistent_token: str | None = Header(default=None),
                     authorization: str | None = Header(default=None),
                     x_auth_user_id: str | None = Header(default=None, alias="X-Auth-User-Id")) -> None:
+    """Гость (портал-SSO) или оператор (UI-токен): read-only роуты."""
     # Запрос через портал-SSO: Traefik forwardAuth уже аутентифицировал гостя
     # (порт API наружу не опубликован, заголовок подделать извне нельзя) — токен не нужен.
     if x_auth_user_id and x_auth_user_id.strip():
         return
-    provided = ""
-    if authorization and authorization.lower().startswith("bearer "):
-        provided = authorization[7:].strip()
-    elif x_assistent_token:
-        provided = x_assistent_token.strip()
-    if not token_matches(provided, ui_token()):
+    if not token_matches(_provided_token(x_assistent_token, authorization), ui_token()):
         raise HTTPException(status_code=401, detail="unauthorized")
+
+
+def verify_operator(x_assistent_token: str | None = Header(default=None),
+                    authorization: str | None = Header(default=None)) -> None:
+    """Оператор: только UI-токен, без gateway-bypass. Гость портала сюда не проходит."""
+    if not token_matches(_provided_token(x_assistent_token, authorization), ui_token()):
+        raise HTTPException(status_code=403, detail="operator_token_required")
 
 
 def _epoch(ts: str | None) -> float | None:
@@ -192,7 +201,7 @@ class ChatSendBody(BaseModel):
     reply_to_id: int | None = None
 
 
-@router.post("/api/chat/send", dependencies=[Depends(verify_ui_token)])
+@router.post("/api/chat/send", dependencies=[Depends(verify_operator)])
 def chat_send(payload: ChatSendBody) -> dict:
     body_text = payload.text.strip()
     if not body_text:
@@ -226,7 +235,7 @@ def agents() -> dict:
     return {"agent_busy": busy, "agents": lst}
 
 
-@router.post("/api/agent/stop", dependencies=[Depends(verify_ui_token)])
+@router.post("/api/agent/stop", dependencies=[Depends(verify_operator)])
 def agent_stop() -> dict:
     with session() as c:
         cur = c.execute(
@@ -286,7 +295,7 @@ class _SkipBody(BaseModel):
     status: str = "skipped"
 
 
-@router.post("/api/queues/vacancy/{queue_id}/status", dependencies=[Depends(verify_ui_token)])
+@router.post("/api/queues/vacancy/{queue_id}/status", dependencies=[Depends(verify_operator)])
 def vacancy_set_status(queue_id: int, payload: _SkipBody) -> dict:
     row = set_queue_status(queue_id, "skipped", note="skip из Control UI")
     if row is None:
@@ -330,7 +339,7 @@ def queues_inbox(unprocessed: bool | None = None, limit: int = 80, offset: int =
     return {"items": items, "total": total, "limit": limit, "offset": offset}
 
 
-@router.post("/api/queues/inbox/{message_id}/mark-processed", dependencies=[Depends(verify_ui_token)])
+@router.post("/api/queues/inbox/{message_id}/mark-processed", dependencies=[Depends(verify_operator)])
 def inbox_mark_processed(message_id: int) -> dict:
     with session() as c:
         q = c.execute("SELECT id FROM message_queue WHERE message_id=?", (message_id,)).fetchone()
@@ -372,7 +381,7 @@ class _TaskStatusBody(BaseModel):
     status: str
 
 
-@router.post("/api/queues/tasks/{conv_id}/status", dependencies=[Depends(verify_ui_token)])
+@router.post("/api/queues/tasks/{conv_id}/status", dependencies=[Depends(verify_operator)])
 def task_set_status(conv_id: int, payload: _TaskStatusBody) -> dict:
     stage = _TASK_TO_STAGE.get(payload.status)
     if stage is None:
@@ -413,7 +422,7 @@ class _ReminderStatusBody(BaseModel):
     status: str
 
 
-@router.post("/api/queues/reminders/{queue_id}/status", dependencies=[Depends(verify_ui_token)])
+@router.post("/api/queues/reminders/{queue_id}/status", dependencies=[Depends(verify_operator)])
 def reminder_set_status(queue_id: int, payload: _ReminderStatusBody) -> dict:
     target = {"done": "done", "cancelled": "skipped"}.get(payload.status)
     if target is None:
@@ -434,7 +443,7 @@ def queues_jobs(active_only: bool = True) -> dict:
     return {"items": [dict(r) for r in rows]}
 
 
-@router.post("/api/queues/scheduled-jobs/{job_id}/cancel", dependencies=[Depends(verify_ui_token)])
+@router.post("/api/queues/scheduled-jobs/{job_id}/cancel", dependencies=[Depends(verify_operator)])
 def job_cancel(job_id: int) -> dict:
     with session() as c:
         cur = c.execute("UPDATE control_jobs SET status='cancelled' WHERE id=?", (job_id,))
@@ -503,9 +512,11 @@ def usage(period: str = "today", limit: int = 50, offset: int = 0) -> dict:
 
 # ---------- settings / models ----------
 
+# INBOX_OPENCODE_BIN сюда не входит: бинарь задаётся только через env деплоя,
+# через UI-настройки его менять нельзя (иначе — выполнение произвольного бинаря).
 _SETTINGS_FIELDS = [
     ("LLM-подсказки", ["LLM_MODEL", "LLM_BASE_URL", "LLM_REQUESTS_PER_MINUTE"]),
-    ("Харнес opencode", ["INBOX_OPENCODE_MODEL", "INBOX_OPENCODE_BIN"]),
+    ("Харнес opencode", ["INBOX_OPENCODE_MODEL"]),
 ]
 _WRITABLE = {k for _, ks in _SETTINGS_FIELDS for k in ks}
 
@@ -535,7 +546,7 @@ def _models_snapshot(refresh: bool = False) -> dict:
     }
 
 
-@router.get("/api/settings/models", dependencies=[Depends(verify_ui_token)])
+@router.get("/api/settings/models", dependencies=[Depends(verify_operator)])
 def settings_models(refresh: bool = False) -> dict:
     return _models_snapshot(refresh=refresh)
 
@@ -546,7 +557,7 @@ class _ModelChainBody(BaseModel):
     fallbacks: list[str] = []
 
 
-@router.patch("/api/settings/models", dependencies=[Depends(verify_ui_token)])
+@router.patch("/api/settings/models", dependencies=[Depends(verify_operator)])
 def settings_models_patch(payload: _ModelChainBody) -> dict:
     if payload.scenario != "harness" or not payload.primary.strip():
         raise HTTPException(status_code=400, detail="invalid_chain")
@@ -560,19 +571,18 @@ class _AllowedBody(BaseModel):
     ids: list[str] | None = None
 
 
-@router.patch("/api/settings/models/allowed", dependencies=[Depends(verify_ui_token)])
+@router.patch("/api/settings/models/allowed", dependencies=[Depends(verify_operator)])
 def settings_models_allowed(payload: _AllowedBody) -> dict:
     return {"ok": True}  # демо: предфильтр не используется, каталог отдаётся целиком
 
 
-@router.get("/api/settings", dependencies=[Depends(verify_ui_token)])
+@router.get("/api/settings", dependencies=[Depends(verify_operator)])
 def settings_get() -> dict:
     cfg = llm_config()
     values = {
         "LLM_MODEL": cfg["model"], "LLM_BASE_URL": cfg["base_url"],
         "LLM_REQUESTS_PER_MINUTE": cfg["rpm"],
         "INBOX_OPENCODE_MODEL": get_setting("INBOX_OPENCODE_MODEL", _default_harness_model()),
-        "INBOX_OPENCODE_BIN": get_setting("INBOX_OPENCODE_BIN", opencode_bin()),
     }
     groups = [{"title": title, "fields": [
         {"key": k, "value": values.get(k, ""), "kind": "text"} for k in keys
@@ -580,7 +590,8 @@ def settings_get() -> dict:
     api_key = cfg["api_key"]
     return {
         "groups": groups,
-        "readonly": {"DEMO_DB_PATH": str(db_path()), "HOOK_TOKEN (header)": "X-Hook-Token"},
+        "readonly": {"DEMO_DB_PATH": str(db_path()), "HOOK_TOKEN (header)": "X-Hook-Token",
+                     "INBOX_OPENCODE_BIN": opencode_bin()},
         "masked_secrets": [
             {"key": "LLM_API_KEY", "display": "•••" + api_key[-4:] if len(api_key) > 4 else ("задан" if api_key else "не задан")},
             {"key": "HOOK_TOKEN", "display": "•••" + hook_token()[-4:]},
@@ -594,7 +605,7 @@ class _SettingsPatchBody(BaseModel):
     values: dict[str, str]
 
 
-@router.patch("/api/settings", dependencies=[Depends(verify_ui_token)])
+@router.patch("/api/settings", dependencies=[Depends(verify_operator)])
 def settings_patch(payload: _SettingsPatchBody) -> dict:
     unknown = [k for k in payload.values if k not in _WRITABLE]
     if unknown:
@@ -615,7 +626,7 @@ def _bin_ok() -> dict:
         return {"ok": False, "detail": str(exc)}
 
 
-@router.get("/api/settings/mcp-status", dependencies=[Depends(verify_ui_token)])
+@router.get("/api/settings/mcp-status", dependencies=[Depends(verify_operator)])
 def mcp_status(full: bool = False) -> dict:
     harness = _worker_fresh("harness-worker")
     return {
@@ -640,7 +651,7 @@ def _pid_alive(pid: int | None) -> bool:
         return False
 
 
-@router.get("/api/status", dependencies=[Depends(verify_ui_token)])
+@router.get("/api/status", dependencies=[Depends(verify_operator)])
 def status() -> dict:
     harness = _worker_fresh("harness-worker")
     suggest = _worker_fresh("suggest-worker", max_age_sec=10**9)
@@ -661,7 +672,7 @@ def status() -> dict:
     }
 
 
-@router.get("/api/logs/{source}", dependencies=[Depends(verify_ui_token)])
+@router.get("/api/logs/{source}", dependencies=[Depends(verify_operator)])
 def logs(source: str, tail: int = 200) -> dict:
     if source not in ("harness", "agentd", "worker"):
         raise HTTPException(status_code=404, detail="unknown_source")
@@ -678,7 +689,7 @@ class _RestartBody(BaseModel):
     force: bool = False
 
 
-@router.post("/api/services/{unit}/restart", dependencies=[Depends(verify_ui_token)])
+@router.post("/api/services/{unit}/restart", dependencies=[Depends(verify_operator)])
 def service_restart(unit: str, body: _RestartBody | None = None) -> dict:
     _ = body or _RestartBody()
     name = unit[:-8] if unit.endswith(".service") else unit
