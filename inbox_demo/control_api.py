@@ -45,7 +45,12 @@ def _slug(raw: str | None) -> str:
 
 
 def verify_ui_token(x_assistent_token: str | None = Header(default=None),
-                    authorization: str | None = Header(default=None)) -> None:
+                    authorization: str | None = Header(default=None),
+                    x_auth_user_id: str | None = Header(default=None, alias="X-Auth-User-Id")) -> None:
+    # Запрос через портал-SSO: Traefik forwardAuth уже аутентифицировал гостя
+    # (порт API наружу не опубликован, заголовок подделать извне нельзя) — токен не нужен.
+    if x_auth_user_id and x_auth_user_id.strip():
+        return
     provided = ""
     if authorization and authorization.lower().startswith("bearer "):
         provided = authorization[7:].strip()

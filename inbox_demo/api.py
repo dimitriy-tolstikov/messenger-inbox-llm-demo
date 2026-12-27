@@ -3,8 +3,8 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, Header, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -172,20 +172,29 @@ if _UI_DIST.is_dir():
     if _assets.is_dir():
         app.mount("/assets", StaticFiles(directory=str(_assets)), name="ui-assets")
 
+    def _spa_index_response(req: Request) -> HTMLResponse:
+        # Запрос пришёл через портал-Sso (Traefik forwardAuth ставит X-Auth-User-Id):
+        # гейт по UI-токену не показываем — фронт сам ходит в API без токена,
+        # а verify_ui_token принимает гейтвейный заголовок.
+        html = (_UI_DIST / "index.html").read_text(encoding="utf-8")
+        if req.headers.get("x-auth-user-id"):
+            html = html.replace("</head>", "<script>window.__PORTAL_GATEWAY_SSO__=true;</script></head>", 1)
+        return HTMLResponse(html)
+
     @app.get("/")
-    def spa_index() -> FileResponse:
+    def spa_index(req: Request):
         index = _UI_DIST / "index.html"
         if index.is_file():
-            return FileResponse(index)
+            return _spa_index_response(req)
         raise HTTPException(status_code=404, detail="ui/dist/index.html missing")
 
     @app.get("/{full_path:path}")
-    def spa_fallback(full_path: str) -> FileResponse:
+    def spa_fallback(full_path: str, req: Request):
         if full_path.startswith(("api/", "static/", "assets/", "hooks/")) or full_path == "api":
             raise HTTPException(status_code=404)
         index = _UI_DIST / "index.html"
         if index.is_file():
-            return FileResponse(index)
+            return _spa_index_response(req)
         raise HTTPException(status_code=404, detail="ui/dist/index.html missing")
 else:
 

@@ -59,6 +59,10 @@ function chatMetaForSlug(slug) {
 }
 
 function token() {
+  // Запрос через портал-SSO (флаг ставит бэкенд при наличии гейтвейного заголовка):
+  // токен не нужен, бэкенд авторизует по X-Auth-User-Id. Плейсхолдер — чтобы
+  // проверки !token() в бутстрапе/поллерах не показывали гейт.
+  if (window.__PORTAL_GATEWAY_SSO__) return sessionStorage.getItem(TOKEN_KEY) || "gateway-sso";
   return sessionStorage.getItem(TOKEN_KEY) || "";
 }
 
