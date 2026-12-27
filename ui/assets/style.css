@@ -85,6 +85,48 @@
   --md-blockquote-bg: rgba(37, 99, 235, 0.08);
 }
 
+/* Портал-тема (portal-theme.js на *.tolstik.dev): только токены, родные темы — на localhost/standalone */
+html[data-portal-theme][data-portal-module="inbox"] {
+  color-scheme: light;
+  --bg: #fffaf4;
+  --panel: #ffffff;
+  --text: #2b1d13;
+  --muted: #6d5b4a;
+  --accent: #9a3b12;
+  --accent-hover: #7c2e0d;
+  --border: #ead9c3;
+  --input-border: #ead9c3;
+  --input-bg: #ffffff;
+  --surface-code: #fae8d8;
+  --btn-secondary-bg: #f7ead9;
+  --btn-secondary-border: #ead9c3;
+  --btn-secondary-hover: #fae8d8;
+  --nav-active-bg: #f7ead9;
+  --badge-bg: #f7ead9;
+  --badge-busy-bg: #fae8d8;
+  --table-head-bg: #fae8d8;
+  --table-row-alt: rgba(154, 59, 18, 0.04);
+  --link: #9a3b12;
+  --hr: #ead9c3;
+  --ghost-hover: rgba(154, 59, 18, 0.06);
+  --modal-backdrop: rgba(43, 29, 19, 0.35);
+  --modal-shadow: 0 24px 64px rgba(124, 46, 13, 0.18), 0 0 0 1px rgba(234, 217, 195, 0.6);
+  --chat-assistant-bg: #f7ead9;
+  --chat-assistant-border: #ead9c3;
+  --chat-user-bg: #fae8d8;
+  --chat-user-border: #ead9c3;
+  --composer-bg: rgba(255, 255, 255, 0.96);
+  --composer-border: #ead9c3;
+  --composer-shadow: 0 12px 40px rgba(124, 46, 13, 0.12), 0 2px 8px rgba(43, 29, 19, 0.06);
+  --md-code-bg: rgba(154, 59, 18, 0.08);
+  --md-blockquote-bg: rgba(154, 59, 18, 0.06);
+  --avatar-gradient: linear-gradient(135deg, #9a3b12, #7c2e0d);
+}
+
+html[data-portal-theme][data-portal-module="inbox"] button:not(.btn-secondary):not(.link):not(.icon-btn):hover {
+  background: var(--accent-hover);
+}
+
 * {
   box-sizing: border-box;
 }
