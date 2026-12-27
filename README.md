@@ -1,5 +1,11 @@
 # Единый инбокс + ИИ-подсказки менеджеру
 
+![Docker](https://github.com/dimitriy-tolstikov/messenger-inbox-llm-demo/actions/workflows/docker.yml/badge.svg)
+![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)
+![SQLite](https://img.shields.io/badge/SQLite-003B57?logo=sqlite&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker)
+
 Прототип **единого инбокса** продаж и **ИИ-подсказок ответа** для менеджеров. Контекст — переписки в **VK / Max** при объёме порядка **1000–2000 диалогов в день**.
 
 Дорожная карта: сначала подсказки менеджеру → затем типовые автоответы → затем более полный ИИ-продавец. Этот репозиторий — **первый шаг** (инбокс, очередь, suggest-reply). По объёму близок к оплачиваемому прототипу на 1–2 дня.
@@ -16,6 +22,12 @@
 | Mock LLM или OpenAI-compatible API | Автоответы без участия менеджера |
 
 Честная граница: ядро инбокса и подсказок, не CRM и не прод-интеграции с мессенджерами.
+
+## Скриншоты
+
+![Операторское демо инбокса (`/demo`): список диалогов VK/Max, переписка и сгенерированная mock-LLM подсказка ответа](docs/screenshots/demo.png)
+
+Операторское демо на seed-данных (`inbox_demo.seed`, mock LLM): слева — диалоги по каналам и этапам воронки, справа — история переписки и подсказка ответа менеджеру.
 
 ## Возможности
 
