@@ -28,23 +28,38 @@ def requeue_stale_processing(conn: sqlite3.Connection | None = None) -> int:
         return cur.rowcount
 
 
-def count_pending(conn: sqlite3.Connection | None = None, *, requeue: bool = True) -> int:
+def _owner_join(owner_id: str | None) -> tuple[str, list[object]]:
+    """Фильтр тенанта через JOIN conversations; owner_id=None — все тенанты."""
+    if owner_id is None:
+        return "", []
+    return "JOIN conversations ocv ON ocv.id = q.conversation_id AND ocv.owner_id = ?", [owner_id]
+
+
+def count_pending(
+    conn: sqlite3.Connection | None = None, *, requeue: bool = True, owner_id: str | None = None
+) -> int:
+    join, params = _owner_join(owner_id)
     with session(conn) as c:
         if requeue:
             requeue_stale_processing(c)
         row = c.execute(
-            "SELECT COUNT(*) AS n FROM message_queue WHERE status = 'pending'"
+            f"SELECT COUNT(*) AS n FROM message_queue q {join} WHERE q.status = 'pending'",
+            params,
         ).fetchone()
         return int(row["n"] if row else 0)
 
 
-def status_counts(conn: sqlite3.Connection | None = None, *, requeue: bool = True) -> dict[str, int]:
+def status_counts(
+    conn: sqlite3.Connection | None = None, *, requeue: bool = True, owner_id: str | None = None
+) -> dict[str, int]:
+    join, params = _owner_join(owner_id)
     counts = {s: 0 for s in QUEUE_STATUSES}
     with session(conn) as c:
         if requeue:
             requeue_stale_processing(c)
         for status, n in c.execute(
-            "SELECT status, COUNT(*) FROM message_queue GROUP BY status"
+            f"SELECT q.status, COUNT(*) FROM message_queue q {join} GROUP BY q.status",
+            params,
         ).fetchall():
             counts[str(status)] = int(n)
     return counts
@@ -105,7 +120,7 @@ def claim_queue(limit: int = 20, conn: sqlite3.Connection | None = None) -> list
             f"""
             SELECT q.id AS queue_id, q.status, q.note, q.created_at AS queue_created_at,
                    m.id AS message_id, m.text AS message_text, m.direction, m.external_id,
-                   cv.id AS conversation_id, cv.channel, cv.customer_id, cv.pipeline_stage
+                   cv.id AS conversation_id, cv.owner_id AS owner_id, cv.channel, cv.customer_id, cv.pipeline_stage
             FROM message_queue q
             JOIN messages m ON m.id = q.message_id
             JOIN conversations cv ON cv.id = q.conversation_id
@@ -122,10 +137,19 @@ def set_queue_status(
     status: str,
     note: str = "",
     conn: sqlite3.Connection | None = None,
+    owner_id: str | None = None,
 ) -> dict | None:
     if status not in QUEUE_STATUSES:
         raise ValueError(f"invalid status: {status}")
     with session(conn) as c:
+        if owner_id is not None:
+            owned = c.execute(
+                "SELECT 1 FROM message_queue q JOIN conversations cv ON cv.id = q.conversation_id"
+                " WHERE q.id = ? AND cv.owner_id = ?",
+                (queue_id, owner_id),
+            ).fetchone()
+            if owned is None:
+                return None
         c.execute(
             """
             UPDATE message_queue
@@ -144,6 +168,7 @@ def list_page(
     limit: int = 50,
     offset: int = 0,
     conn: sqlite3.Connection | None = None,
+    owner_id: str | None = None,
 ) -> dict:
     if status is not None and status not in QUEUE_STATUSES:
         raise ValueError("invalid_status")
@@ -151,17 +176,23 @@ def list_page(
     offset = max(0, offset)
     with session(conn) as c:
         requeue_stale_processing(c)
-        where = ""
+        conds: list[str] = []
         params: list[object] = []
         if status:
-            where = "WHERE q.status = ?"
+            conds.append("q.status = ?")
             params.append(status)
+        if owner_id is not None:
+            conds.append("cv.owner_id = ?")
+            params.append(owner_id)
+        where = f"WHERE {' AND '.join(conds)}" if conds else ""
         total = c.execute(
-            f"SELECT COUNT(*) FROM message_queue q {where}", params
+            f"SELECT COUNT(*) FROM message_queue q"
+            f" JOIN conversations cv ON cv.id = q.conversation_id {where}",
+            params,
         ).fetchone()[0]
         rows = c.execute(
             f"""
-            SELECT q.*, m.text AS message_text, cv.channel, cv.customer_id
+            SELECT q.*, m.text AS message_text, cv.channel, cv.customer_id, cv.owner_id AS owner_id
             FROM message_queue q
             JOIN messages m ON m.id = q.message_id
             JOIN conversations cv ON cv.id = q.conversation_id

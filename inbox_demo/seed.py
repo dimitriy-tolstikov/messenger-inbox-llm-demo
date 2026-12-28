@@ -27,8 +27,16 @@ def load_fixture(path: Path) -> list[dict]:
     return data
 
 
-def seed_dialogs(path: Path | None = None, *, enqueue: bool = True) -> dict:
-    """Создаёт диалоги из фикстуры. Возвращает сводку."""
+def seed_dialogs(
+    path: Path | None = None, *, enqueue: bool = True, owner_id: str | None = None
+) -> dict:
+    """Создаёт диалоги из фикстуры. Возвращает сводку.
+
+    owner_id: тенант сида; по умолчанию env INBOX_SEED_OWNER или 'demo'.
+    """
+    import os
+
+    owner_id = owner_id or os.environ.get("INBOX_SEED_OWNER", "").strip() or "demo"
     init_db()
     fixture_path = path or DEFAULT_FIXTURE
     dialogs = load_fixture(fixture_path)
@@ -37,7 +45,7 @@ def seed_dialogs(path: Path | None = None, *, enqueue: bool = True) -> dict:
     for dialog in dialogs:
         channel = str(dialog["channel"])
         customer_id = str(dialog["customer_id"])
-        conv_id = get_or_create_conversation(channel, customer_id)
+        conv_id = get_or_create_conversation(channel, customer_id, owner_id=owner_id)
         for msg in dialog.get("messages") or []:
             direction = str(msg.get("direction") or "inbound")
             text = str(msg.get("text") or "").strip()
@@ -53,6 +61,7 @@ def seed_dialogs(path: Path | None = None, *, enqueue: bool = True) -> dict:
                     customer_id,
                     text,
                     external_id=msg.get("external_id"),
+                    owner_id=owner_id,
                 )
             else:
                 # без очереди — только история (для ручных сценариев)
@@ -76,8 +85,9 @@ def seed_dialogs(path: Path | None = None, *, enqueue: bool = True) -> dict:
         "dialogs": created,
         "messages": messages,
         "enqueue": enqueue,
+        "owner_id": owner_id,
     }
-    log_event(log, "seed_completed", dialogs=created, messages=messages, enqueue=enqueue)
+    log_event(log, "seed_completed", dialogs=created, messages=messages, enqueue=enqueue, owner_id=owner_id)
     return summary
 
 

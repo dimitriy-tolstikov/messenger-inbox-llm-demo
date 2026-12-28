@@ -52,11 +52,11 @@ def _cache_is_fresh(cached: dict, conversation_id: int, max_age_sec: int) -> boo
     return int(last_id) == int(anchor)
 
 
-def suggest_for_conversation(conversation_id: int) -> dict:
-    conv = get_conversation(conversation_id)
+def suggest_for_conversation(conversation_id: int, owner_id: str | None = None) -> dict:
+    conv = get_conversation(conversation_id, owner_id=owner_id)
     if conv is None:
         raise LookupError("conversation_not_found")
-    messages = list_messages(conversation_id)
+    messages = list_messages(conversation_id, owner_id=owner_id)
     if not messages:
         raise ValueError("no_messages")
     provider = build_provider()
@@ -73,7 +73,10 @@ def suggest_for_conversation(conversation_id: int) -> dict:
             transcript_len=len(transcript), success=False, error_type=type(exc).__name__,
         )
         raise
-    sid = save_suggestion(conversation_id, None, result.text, result.provider)
+    sid = save_suggestion(
+        conversation_id, None, result.text, result.provider,
+        owner_id=str(conv.get("owner_id") or "") or None,
+    )
     # Только метаданные: без текста сообщения/подсказки (provider несёт модель, напр. openai:gpt-4o-mini).
     log_event(
         log, "suggestion_generated", conversation_id=conversation_id,
@@ -84,12 +87,14 @@ def suggest_for_conversation(conversation_id: int) -> dict:
     return _suggestion_payload(conv, sid, result.text, result.provider, cached=False)
 
 
-def suggest_for_conversation_cached(conversation_id: int, max_age_sec: int = 120) -> dict:
+def suggest_for_conversation_cached(
+    conversation_id: int, max_age_sec: int = 120, owner_id: str | None = None
+) -> dict:
     """Повторный запрос оператора: отдать свежую подсказку без лишнего LLM-вызова."""
-    conv = get_conversation(conversation_id)
+    conv = get_conversation(conversation_id, owner_id=owner_id)
     if conv is None:
         raise LookupError("conversation_not_found")
-    cached = latest_suggestion(conversation_id)
+    cached = latest_suggestion(conversation_id, owner_id=owner_id)
     if cached and _cache_is_fresh(cached, conversation_id, max_age_sec):
         log_event(
             log, "suggestion_generated", conversation_id=conversation_id,
@@ -103,4 +108,4 @@ def suggest_for_conversation_cached(conversation_id: int, max_age_sec: int = 120
             str(cached["provider"]),
             cached=True,
         )
-    return suggest_for_conversation(conversation_id)
+    return suggest_for_conversation(conversation_id, owner_id=owner_id)

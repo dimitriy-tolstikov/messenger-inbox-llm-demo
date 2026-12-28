@@ -23,6 +23,7 @@ from .logging_config import configure_logging, log_event
 from .message_queue import claim_queue, count_pending, list_page, set_queue_status, status_counts
 from .metrics import collect_metrics
 from .suggestions import suggest_for_conversation_cached
+from .tenancy import get_owner
 from .token_auth import token_matches
 
 configure_logging()
@@ -44,6 +45,7 @@ class InboundMessage(BaseModel):
     customer_id: str
     text: str
     external_id: str | None = None
+    owner_id: str | None = None
 
 
 class PipelinePatch(BaseModel):
@@ -89,19 +91,25 @@ async def _immutable_assets_cache(request: Request, call_next):
 def health() -> dict:
     # Healthcheck каждые 15s не должен писать в БД (requeue = UPDATE + lock):
     # только чтение, воркер и так возвращает stale-processing в pending.
+    # Счётчики намеренно глобальные (без тенанта): health — не пользовательский роут.
     return {"ok": True, "pending_queue": count_pending(requeue=False),
             "queue": status_counts(requeue=False)}
 
 
 @app.get("/api/metrics")
-def api_metrics() -> dict:
-    return collect_metrics()
+def api_metrics(owner: str | None = Depends(get_owner)) -> dict:
+    return collect_metrics(owner_id=owner)
 
 
 @app.post("/hooks/inbound-message", dependencies=[Depends(require_hook_token)])
 def inbound_message(body: InboundMessage) -> dict:
+    import os
+
+    owner = (body.owner_id or "").strip() or os.environ.get("INBOX_DEFAULT_OWNER", "").strip() or "demo"
     try:
-        result = ingest_inbound(body.channel, body.customer_id, body.text, body.external_id)
+        result = ingest_inbound(
+            body.channel, body.customer_id, body.text, body.external_id, owner_id=owner
+        )
     except ValueError as exc:
         log_event(
             log, "webhook_rejected", level=logging.WARNING, reason="invalid_message",
@@ -116,29 +124,37 @@ def inbound_message(body: InboundMessage) -> dict:
 
 
 @app.get("/api/conversations")
-def api_list_conversations(limit: int = 50, offset: int = 0) -> dict:
-    return list_conversations(limit=limit, offset=offset)
+def api_list_conversations(
+    limit: int = 50, offset: int = 0, owner: str | None = Depends(get_owner)
+) -> dict:
+    return list_conversations(limit=limit, offset=offset, owner_id=owner)
 
 
 @app.get("/api/conversations/{conversation_id}")
-def api_get_conversation(conversation_id: int) -> dict:
-    row = get_conversation(conversation_id)
+def api_get_conversation(
+    conversation_id: int, owner: str | None = Depends(get_owner)
+) -> dict:
+    row = get_conversation(conversation_id, owner_id=owner)
     if row is None:
         raise HTTPException(status_code=404, detail="conversation_not_found")
     return row
 
 
 @app.get("/api/conversations/{conversation_id}/messages")
-def api_messages(conversation_id: int, limit: int = 50) -> dict:
-    if get_conversation(conversation_id) is None:
+def api_messages(
+    conversation_id: int, limit: int = 50, owner: str | None = Depends(get_owner)
+) -> dict:
+    if get_conversation(conversation_id, owner_id=owner) is None:
         raise HTTPException(status_code=404, detail="conversation_not_found")
-    return {"items": list_messages(conversation_id, limit=limit)}
+    return {"items": list_messages(conversation_id, limit=limit, owner_id=owner)}
 
 
 @app.post("/api/conversations/{conversation_id}/suggest-reply")
-def api_suggest(conversation_id: int) -> dict:
+def api_suggest(
+    conversation_id: int, owner: str | None = Depends(get_owner)
+) -> dict:
     try:
-        return suggest_for_conversation_cached(conversation_id)
+        return suggest_for_conversation_cached(conversation_id, owner_id=owner)
     except LookupError:
         raise HTTPException(status_code=404, detail="conversation_not_found") from None
     except ValueError as exc:
@@ -146,9 +162,11 @@ def api_suggest(conversation_id: int) -> dict:
 
 
 @app.patch("/api/conversations/{conversation_id}/pipeline")
-def api_pipeline(conversation_id: int, body: PipelinePatch) -> dict:
+def api_pipeline(
+    conversation_id: int, body: PipelinePatch, owner: str | None = Depends(get_owner)
+) -> dict:
     try:
-        row = set_pipeline_stage(conversation_id, body.stage)
+        row = set_pipeline_stage(conversation_id, body.stage, owner_id=owner)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if row is None:
@@ -157,9 +175,12 @@ def api_pipeline(conversation_id: int, body: PipelinePatch) -> dict:
 
 
 @app.get("/api/queue")
-def api_queue_page(status: str | None = None, limit: int = 50, offset: int = 0) -> dict:
+def api_queue_page(
+    status: str | None = None, limit: int = 50, offset: int = 0,
+    owner: str | None = Depends(get_owner),
+) -> dict:
     try:
-        return list_page(status=status, limit=limit, offset=offset)
+        return list_page(status=status, limit=limit, offset=offset, owner_id=owner)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

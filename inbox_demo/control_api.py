@@ -28,6 +28,8 @@ from .db import session
 from .message_queue import list_page as queue_list_page
 from .message_queue import set_queue_status
 from .metrics import collect_metrics
+from .tenancy import ensure_tenant_seeded, provided_token as _tenancy_provided_token
+from .tenancy import resolve_owner_raw
 from .token_auth import token_matches
 
 router = APIRouter()
@@ -52,14 +54,28 @@ def _provided_token(x_assistent_token: str | None, authorization: str | None) ->
 
 def verify_ui_token(x_assistent_token: str | None = Header(default=None),
                     authorization: str | None = Header(default=None),
-                    x_auth_user_id: str | None = Header(default=None, alias="X-Auth-User-Id")) -> None:
-    """Гость (портал-SSO) или оператор (UI-токен): read-only роуты."""
-    # Запрос через портал-SSO: Traefik forwardAuth уже аутентифицировал гостя
-    # (порт API наружу не опубликован, заголовок подделать извне нельзя) — токен не нужен.
+                    x_auth_user_id: str | None = Header(default=None, alias="X-Auth-User-Id"),
+                    x_auth_signature: str | None = Header(default=None, alias="X-Auth-Signature"),
+                    x_auth_timestamp: str | None = Header(default=None, alias="X-Auth-Timestamp")) -> str | None:
+    """Гость (портал-SSO) или оператор (UI-токен): read-only роуты.
+
+    Возвращает разрешённого владельца: guest id / None (оператор, все тенанты) /
+    'demo'. Битая подпись гостя → 401 (resolve_owner_raw). Гостю без диалогов —
+    ленивый демо-сид его тенанта.
+    """
     if x_auth_user_id and x_auth_user_id.strip():
-        return
+        owner = resolve_owner_raw(
+            x_auth_user_id, x_auth_signature, x_auth_timestamp,
+            _tenancy_provided_token(x_assistent_token, authorization),
+        )
+        try:
+            ensure_tenant_seeded(owner)
+        except Exception:  # noqa: BLE001 — сид не должен ломать чтение
+            pass
+        return owner
     if not token_matches(_provided_token(x_assistent_token, authorization), ui_token()):
         raise HTTPException(status_code=401, detail="unauthorized")
+    return None
 
 
 def verify_operator(x_assistent_token: str | None = Header(default=None),
@@ -86,11 +102,17 @@ def _preview(text: str | None, limit: int = 140) -> str:
 
 # ---------- агенты / харнес ----------
 
-def _agents_snapshot() -> tuple[bool, str, list[dict]]:
+def _agents_snapshot(owner_id: str | None = None) -> tuple[bool, str, list[dict]]:
     with session() as c:
-        rows = c.execute(
-            "SELECT * FROM agent_turns WHERE status = 'running' ORDER BY id ASC"
-        ).fetchall()
+        if owner_id is None:
+            rows = c.execute(
+                "SELECT * FROM agent_turns WHERE status = 'running' ORDER BY id ASC"
+            ).fetchall()
+        else:
+            rows = c.execute(
+                "SELECT * FROM agent_turns WHERE status = 'running' AND owner_id = ? ORDER BY id ASC",
+                (owner_id,),
+            ).fetchall()
     agents = []
     for r in rows:
         started = _epoch(r["created_at"])
@@ -132,16 +154,23 @@ def _serialize_chat(row, reply_to=None) -> dict:
     return out
 
 
-def _serialize_chat_rows(rows) -> list[dict]:
+def _serialize_chat_rows(rows, owner_id: str | None = None) -> list[dict]:
     """reply_to для всей страницы — одним запросом вместо N+1 (новое соединение на строку)."""
     ids = sorted({r["reply_to_id"] for r in rows if r["reply_to_id"]})
     by_id = {}
     if ids:
         with session() as c:
-            for t in c.execute(
-                f"SELECT * FROM chat_messages WHERE id IN ({','.join('?' * len(ids))})", ids
-            ):
-                by_id[t["id"]] = t
+            if owner_id is None:
+                for t in c.execute(
+                    f"SELECT * FROM chat_messages WHERE id IN ({','.join('?' * len(ids))})", ids
+                ):
+                    by_id[t["id"]] = t
+            else:
+                for t in c.execute(
+                    f"SELECT * FROM chat_messages WHERE id IN ({','.join('?' * len(ids))}) AND owner_id = ?",
+                    [*ids, owner_id],
+                ):
+                    by_id[t["id"]] = t
     return [_serialize_chat(r, by_id.get(r["reply_to_id"]) if r["reply_to_id"] else None) for r in rows]
 
 
@@ -150,8 +179,8 @@ def chat_channels() -> dict:
     return {"channels": CHANNELS, "default_slug": "general"}
 
 
-@router.get("/api/chat/unread", dependencies=[Depends(verify_ui_token)])
-def chat_unread(read: str | None = None) -> dict:
+@router.get("/api/chat/unread")
+def chat_unread(read: str | None = None, owner: str | None = Depends(verify_ui_token)) -> dict:
     cursors: dict[str, int] = {}
     if read:
         try:
@@ -162,46 +191,54 @@ def chat_unread(read: str | None = None) -> dict:
     with session() as c:
         for ch in CHANNELS:
             slug = ch["slug"]
-            mx = c.execute("SELECT COALESCE(MAX(id),0) FROM chat_messages WHERE channel=?", (slug,)).fetchone()[0]
-            after = cursors.get(slug, 0)
-            n = c.execute(
-                "SELECT COUNT(*) FROM chat_messages WHERE channel=? AND id>?", (slug, after)
-            ).fetchone()[0]
+            if owner is None:
+                mx = c.execute("SELECT COALESCE(MAX(id),0) FROM chat_messages WHERE channel=?", (slug,)).fetchone()[0]
+                after = cursors.get(slug, 0)
+                n = c.execute(
+                    "SELECT COUNT(*) FROM chat_messages WHERE channel=? AND id>?", (slug, after)
+                ).fetchone()[0]
+            else:
+                mx = c.execute("SELECT COALESCE(MAX(id),0) FROM chat_messages WHERE channel=? AND owner_id=?", (slug, owner)).fetchone()[0]
+                after = cursors.get(slug, 0)
+                n = c.execute(
+                    "SELECT COUNT(*) FROM chat_messages WHERE channel=? AND owner_id=? AND id>?", (slug, owner, after)
+                ).fetchone()[0]
             per[slug], max_ids[slug], total = n, int(mx), total + n
     return {"channels": per, "total": total, "max_ids": max_ids}
 
 
-@router.get("/api/chat/messages", dependencies=[Depends(verify_ui_token)])
+@router.get("/api/chat/messages")
 def chat_messages(channel: str | None = None, after_id: int | None = None,
                   before_id: int | None = None, latest: int | None = None,
-                  limit: int = 200) -> dict:
+                  limit: int = 200, owner: str | None = Depends(verify_ui_token)) -> dict:
     slug = _slug(channel)
     lim = max(1, min(limit, 500))
-    busy, progress, agents = _agents_snapshot()
+    busy, progress, agents = _agents_snapshot(owner)
     meta = next(c for c in CHANNELS if c["slug"] == slug)
     base = {"chat_id": f"web:{slug}", "channel": slug, "channel_title": meta["title"],
             "agent_busy": busy, "agent_progress": progress, "agents": agents}
+    own_where, own_params = (" AND owner_id=?", [owner]) if owner is not None else ("", [])
     with session() as c:
         if before_id is not None:
             rows = c.execute(
-                "SELECT * FROM chat_messages WHERE channel=? AND id<? ORDER BY id DESC LIMIT ?",
-                (slug, before_id, lim)).fetchall()
+                f"SELECT * FROM chat_messages WHERE channel=?{own_where} AND id<? ORDER BY id DESC LIMIT ?",
+                (slug, *own_params, before_id, lim)).fetchall()
             rows = list(reversed(rows))
             has_more = bool(rows) and c.execute(
-                "SELECT 1 FROM chat_messages WHERE channel=? AND id<? LIMIT 1",
-                (slug, rows[0]["id"])).fetchone() is not None
-            return {**base, "items": _serialize_chat_rows(rows), "has_more_before": has_more}
+                f"SELECT 1 FROM chat_messages WHERE channel=?{own_where} AND id<? LIMIT 1",
+                (slug, *own_params, rows[0]["id"])).fetchone() is not None
+            return {**base, "items": _serialize_chat_rows(rows, owner), "has_more_before": has_more}
         if latest is not None:
             rows = c.execute(
-                "SELECT * FROM chat_messages WHERE channel=? ORDER BY id DESC LIMIT ?",
-                (slug, max(1, min(latest, lim)))).fetchall()
+                f"SELECT * FROM chat_messages WHERE channel=?{own_where} ORDER BY id DESC LIMIT ?",
+                (slug, *own_params, max(1, min(latest, lim)))).fetchall()
             rows = list(reversed(rows))
-            return {**base, "items": _serialize_chat_rows(rows),
+            return {**base, "items": _serialize_chat_rows(rows, owner),
                     "has_more_before": bool(rows)}
         rows = c.execute(
-            "SELECT * FROM chat_messages WHERE channel=? AND id>? ORDER BY id ASC LIMIT ?",
-            (slug, after_id or 0, lim)).fetchall()
-    return {**base, "items": _serialize_chat_rows(rows)}
+            f"SELECT * FROM chat_messages WHERE channel=?{own_where} AND id>? ORDER BY id ASC LIMIT ?",
+            (slug, *own_params, after_id or 0, lim)).fetchall()
+    return {**base, "items": _serialize_chat_rows(rows, owner)}
 
 
 class ChatSendBody(BaseModel):
@@ -211,46 +248,58 @@ class ChatSendBody(BaseModel):
 
 
 @router.post("/api/chat/send", dependencies=[Depends(verify_operator)])
-def chat_send(payload: ChatSendBody) -> dict:
+def chat_send(payload: ChatSendBody,
+              x_auth_user_id: str | None = Header(default=None, alias="X-Auth-User-Id")) -> dict:
     body_text = payload.text.strip()
     if not body_text:
         raise HTTPException(status_code=400, detail="empty_text")
     slug = _slug(payload.channel)
+    # Оператор может действовать от имени гостя (заголовок портала в том же запросе);
+    # без заголовка — легаси-тенант demo.
+    owner = (x_auth_user_id or "").strip() or "demo"
     reply_line = ""
     if payload.reply_to_id is not None:
         with session() as c:
-            t = c.execute("SELECT * FROM chat_messages WHERE id=? AND channel=?",
-                          (payload.reply_to_id, slug)).fetchone()
+            t = c.execute("SELECT * FROM chat_messages WHERE id=? AND channel=? AND owner_id=?",
+                          (payload.reply_to_id, slug, owner)).fetchone()
         if t is None:
             raise HTTPException(status_code=400, detail="invalid_reply_to")
         reply_line = f"[ответ на сообщение #{t['id']}: «{_preview(t['text'], 120)}»]\n"
     with session() as c:
         cur = c.execute(
-            "INSERT INTO chat_messages (channel, direction, text, reply_to_id) VALUES (?, 'in', ?, ?)",
-            (slug, body_text, payload.reply_to_id),
+            "INSERT INTO chat_messages (owner_id, channel, direction, text, reply_to_id) VALUES (?, ?, 'in', ?, ?)",
+            (owner, slug, body_text, payload.reply_to_id),
         )
         msg_id = cur.lastrowid
-        c.execute("INSERT INTO agent_turns (channel, prompt) VALUES (?, ?)",
-                  (slug, reply_line + body_text))
+        c.execute("INSERT INTO agent_turns (owner_id, channel, prompt) VALUES (?, ?, ?)",
+                  (owner, slug, reply_line + body_text))
         row = c.execute("SELECT * FROM chat_messages WHERE id=?", (msg_id,)).fetchone()
-    busy, progress, agents = _agents_snapshot()
+    busy, progress, agents = _agents_snapshot(owner if (x_auth_user_id or "").strip() else None)
     return {"ok": True, "channel": slug, "message": _serialize_chat(row),
             "agent_busy": busy, "agent_progress": progress, "agents": agents}
 
 
-@router.get("/api/agents", dependencies=[Depends(verify_ui_token)])
-def agents() -> dict:
-    busy, _, lst = _agents_snapshot()
+@router.get("/api/agents")
+def agents(owner: str | None = Depends(verify_ui_token)) -> dict:
+    busy, _, lst = _agents_snapshot(owner)
     return {"agent_busy": busy, "agents": lst}
 
 
 @router.post("/api/agent/stop", dependencies=[Depends(verify_operator)])
-def agent_stop() -> dict:
+def agent_stop(x_auth_user_id: str | None = Header(default=None, alias="X-Auth-User-Id")) -> dict:
+    owner = (x_auth_user_id or "").strip() or None
     with session() as c:
-        cur = c.execute(
-            "UPDATE agent_turns SET status='cancelled', updated_at=datetime('now')"
-            " WHERE status='running'"
-        )
+        if owner is None:
+            cur = c.execute(
+                "UPDATE agent_turns SET status='cancelled', updated_at=datetime('now')"
+                " WHERE status='running'"
+            )
+        else:
+            cur = c.execute(
+                "UPDATE agent_turns SET status='cancelled', updated_at=datetime('now')"
+                " WHERE status='running' AND owner_id=?",
+                (owner,),
+            )
         cancelled = cur.rowcount
     if not cancelled:
         return {"ok": True, "message": "активных ходов нет"}
@@ -259,19 +308,30 @@ def agent_stop() -> dict:
 
 # ---------- очереди (адаптация на домен демо) ----------
 
-@router.get("/api/queues/summary", dependencies=[Depends(verify_ui_token)])
-def queues_summary() -> dict:
-    busy, _, _ = _agents_snapshot()
-    m = collect_metrics()
+@router.get("/api/queues/summary")
+def queues_summary(owner: str | None = Depends(verify_ui_token)) -> dict:
+    busy, _, _ = _agents_snapshot(owner)
+    m = collect_metrics(owner_id=owner)
     with session() as c:
-        failed = c.execute(
-            "SELECT COUNT(*) FROM message_queue WHERE status='failed'").fetchone()[0]
-        open_convs = c.execute(
-            "SELECT COUNT(*) FROM conversations WHERE status='open'").fetchone()[0]
+        if owner is None:
+            failed = c.execute(
+                "SELECT COUNT(*) FROM message_queue WHERE status='failed'").fetchone()[0]
+            open_convs = c.execute(
+                "SELECT COUNT(*) FROM conversations WHERE status='open'").fetchone()[0]
+            pending_turns = c.execute(
+                "SELECT COUNT(*) FROM agent_turns WHERE status IN ('pending','running')").fetchone()[0]
+        else:
+            failed = c.execute(
+                "SELECT COUNT(*) FROM message_queue q JOIN conversations cv ON cv.id=q.conversation_id"
+                " WHERE q.status='failed' AND cv.owner_id=?", (owner,)).fetchone()[0]
+            open_convs = c.execute(
+                "SELECT COUNT(*) FROM conversations WHERE status='open' AND owner_id=?",
+                (owner,)).fetchone()[0]
+            pending_turns = c.execute(
+                "SELECT COUNT(*) FROM agent_turns WHERE status IN ('pending','running') AND owner_id=?",
+                (owner,)).fetchone()[0]
         jobs_active = c.execute(
             "SELECT COUNT(*) FROM control_jobs WHERE status='active'").fetchone()[0]
-        pending_turns = c.execute(
-            "SELECT COUNT(*) FROM agent_turns WHERE status IN ('pending','running')").fetchone()[0]
     return {
         "agent_busy": busy,
         "vacancy_queue": m["queue"],
@@ -287,10 +347,11 @@ def queues_summary() -> dict:
     }
 
 
-@router.get("/api/queues/vacancy", dependencies=[Depends(verify_ui_token)])
+@router.get("/api/queues/vacancy")
 def queues_vacancy(status: str | None = None, sort: str = "processed",
-                   limit: int = 50, offset: int = 0) -> dict:
-    page = queue_list_page(status=status or None, limit=limit, offset=offset)
+                   limit: int = 50, offset: int = 0,
+                   owner: str | None = Depends(verify_ui_token)) -> dict:
+    page = queue_list_page(status=status or None, limit=limit, offset=offset, owner_id=owner)
     items = [{
         "hh_vacancy_id": it["id"], "source": it["channel"], "status": it["status"],
         "note": it["note"], "vacancy_name": _preview(it["message_text"]),
@@ -312,13 +373,23 @@ def vacancy_set_status(queue_id: int, payload: _SkipBody) -> dict:
     return {"ok": True, "item": row}
 
 
-@router.get("/api/queues/apply-attention", dependencies=[Depends(verify_ui_token)])
-def queues_suggestions(status: str | None = "pending", limit: int = 50, offset: int = 0) -> dict:
+@router.get("/api/queues/apply-attention")
+def queues_suggestions(status: str | None = "pending", limit: int = 50, offset: int = 0,
+                       owner: str | None = Depends(verify_ui_token)) -> dict:
     with session() as c:
-        total = c.execute("SELECT COUNT(*) FROM suggestions").fetchone()[0]
-        rows = c.execute(
-            "SELECT * FROM suggestions ORDER BY id DESC LIMIT ? OFFSET ?", (limit, offset)
-        ).fetchall()
+        if owner is None:
+            total = c.execute("SELECT COUNT(*) FROM suggestions").fetchone()[0]
+            rows = c.execute(
+                "SELECT * FROM suggestions ORDER BY id DESC LIMIT ? OFFSET ?", (limit, offset)
+            ).fetchall()
+        else:
+            total = c.execute(
+                "SELECT COUNT(*) FROM suggestions s JOIN conversations cv ON cv.id=s.conversation_id"
+                " WHERE cv.owner_id=?", (owner,)).fetchone()[0]
+            rows = c.execute(
+                "SELECT s.* FROM suggestions s JOIN conversations cv ON cv.id=s.conversation_id"
+                " WHERE cv.owner_id=? ORDER BY s.id DESC LIMIT ? OFFSET ?", (owner, limit, offset)
+            ).fetchall()
     items = [{
         "id": r["id"], "status": "done", "state": r["provider"],
         "hh_vacancy_id": r["conversation_id"], "error_preview": _preview(r["text"]),
@@ -327,17 +398,21 @@ def queues_suggestions(status: str | None = "pending", limit: int = 50, offset: 
     return {"items": items, "total": total, "limit": limit, "offset": offset}
 
 
-@router.get("/api/queues/inbox", dependencies=[Depends(verify_ui_token)])
-def queues_inbox(unprocessed: bool | None = None, limit: int = 80, offset: int = 0) -> dict:
+@router.get("/api/queues/inbox")
+def queues_inbox(unprocessed: bool | None = None, limit: int = 80, offset: int = 0,
+                 owner: str | None = Depends(verify_ui_token)) -> dict:
+    own_where, own_params = (" AND cv.owner_id=?", [owner]) if owner is not None else ("", [])
     with session() as c:
-        total = c.execute("SELECT COUNT(*) FROM messages WHERE direction='inbound'").fetchone()[0]
+        total = c.execute(
+            f"SELECT COUNT(*) FROM messages m JOIN conversations cv ON cv.id=m.conversation_id"
+            f" WHERE m.direction='inbound'{own_where}", own_params).fetchone()[0]
         rows = c.execute(
             "SELECT m.id, m.text, m.created_at, cv.channel,"
             " EXISTS(SELECT 1 FROM message_queue q JOIN suggestions s ON s.queue_id=q.id"
             "        WHERE q.message_id=m.id) AS processed"
-            " FROM messages m JOIN conversations cv ON cv.id=m.conversation_id"
-            " WHERE m.direction='inbound' ORDER BY m.id DESC LIMIT ? OFFSET ?",
-            (limit, offset),
+            f" FROM messages m JOIN conversations cv ON cv.id=m.conversation_id"
+            f" WHERE m.direction='inbound'{own_where} ORDER BY m.id DESC LIMIT ? OFFSET ?",
+            (*own_params, limit, offset),
         ).fetchall()
     items = [{
         "id": r["id"], "processed": bool(r["processed"]), "source": r["channel"],
@@ -363,12 +438,15 @@ _STAGE_TO_TASK = {"new": "new", "qualified": "in_progress", "offer": "in_progres
 _TASK_TO_STAGE = {"new": "new", "in_progress": "qualified", "done": "won", "cancelled": "lost"}
 
 
-@router.get("/api/queues/tasks", dependencies=[Depends(verify_ui_token)])
-def queues_tasks(status: str | None = None, limit: int = 50, offset: int = 0) -> dict:
+@router.get("/api/queues/tasks")
+def queues_tasks(status: str | None = None, limit: int = 50, offset: int = 0,
+                 owner: str | None = Depends(verify_ui_token)) -> dict:
+    own_where, own_params = (" WHERE cv.owner_id=?", [owner]) if owner is not None else ("", [])
     with session() as c:
         rows = c.execute(
             "SELECT cv.*, (SELECT text FROM messages m WHERE m.conversation_id=cv.id"
-            " ORDER BY m.id DESC LIMIT 1) AS last_text FROM conversations cv ORDER BY cv.id DESC"
+            f" ORDER BY m.id DESC LIMIT 1) AS last_text FROM conversations cv{own_where} ORDER BY cv.id DESC",
+            own_params,
         ).fetchall()
     items = []
     for r in rows:
@@ -404,14 +482,17 @@ def task_set_status(conv_id: int, payload: _TaskStatusBody) -> dict:
 _REM_STATUS = {"pending": "pending", "sent": "pending", "done": "done", "cancelled": "cancelled"}
 
 
-@router.get("/api/queues/reminders", dependencies=[Depends(verify_ui_token)])
-def queues_attention(status: str | None = None, limit: int = 50, offset: int = 0) -> dict:
+@router.get("/api/queues/reminders")
+def queues_attention(status: str | None = None, limit: int = 50, offset: int = 0,
+                     owner: str | None = Depends(verify_ui_token)) -> dict:
+    own_where, own_params = (" AND cv.owner_id=?", [owner]) if owner is not None else ("", [])
     with session() as c:
         rows = c.execute(
             "SELECT q.id, q.status, q.updated_at, m.text, cv.customer_id AS project"
             " FROM message_queue q JOIN messages m ON m.id=q.message_id"
             " JOIN conversations cv ON cv.id=q.conversation_id"
-            " WHERE q.status IN ('failed','done','skipped') ORDER BY q.id DESC"
+            f" WHERE q.status IN ('failed','done','skipped'){own_where} ORDER BY q.id DESC",
+            own_params,
         ).fetchall()
     items = []
     for r in rows:
@@ -464,12 +545,17 @@ def job_cancel(job_id: int) -> dict:
 
 # ---------- usage ----------
 
-@router.get("/api/usage", dependencies=[Depends(verify_ui_token)])
-def usage(period: str = "today", limit: int = 50, offset: int = 0) -> dict:
+@router.get("/api/usage")
+def usage(period: str = "today", limit: int = 50, offset: int = 0,
+          owner: str | None = Depends(verify_ui_token)) -> dict:
     since = "date('now')" if period != "48h" else "datetime('now','-2 days')"
+    own_where, own_params = (" AND owner_id=?", [owner]) if owner is not None else ("", [])
     events: list[dict] = []
     with session() as c:
-        for r in c.execute(f"SELECT * FROM usage_events WHERE created_at >= {since} ORDER BY id DESC"):
+        for r in c.execute(
+            f"SELECT * FROM usage_events WHERE created_at >= {since}{own_where} ORDER BY id DESC",
+            own_params,
+        ):
             events.append({
                 "created_at": r["created_at"], "category": r["category"],
                 "category_label": r["category_label"] or r["category"],
@@ -479,8 +565,12 @@ def usage(period: str = "today", limit: int = 50, offset: int = 0) -> dict:
                 "tokens_unknown": bool(r["tokens_unknown"]), "outcome": r["outcome"],
                 "duration_ms": r["duration_ms"],
             })
+        sugg_own = " AND cv.owner_id=?" if owner is not None else ""
         for r in c.execute(
-            f"SELECT s.created_at, s.provider FROM suggestions s WHERE s.created_at >= {since} ORDER BY s.id DESC"
+            f"SELECT s.created_at, s.provider FROM suggestions s"
+            f" JOIN conversations cv ON cv.id=s.conversation_id"
+            f" WHERE s.created_at >= {since}{sugg_own} ORDER BY s.id DESC",
+            own_params,
         ):
             events.append({
                 "created_at": r["created_at"], "category": "suggest",
@@ -677,7 +767,7 @@ def status() -> dict:
         "vacancy_monitor_mcp": {"ok": bool(harness and harness["fresh"])},
         "paths": {"repo": str(Path(__file__).resolve().parent.parent),
                   "data_dir": str(db_path().parent)},
-        "queues": queues_summary(),
+        "queues": queues_summary(owner=None),  # операторский статус — все тенанты
     }
 
 

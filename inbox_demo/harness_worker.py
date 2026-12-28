@@ -40,15 +40,25 @@ def _heartbeat(info: str = "") -> None:
         )
 
 
-def _inbox_context() -> str:
+def _inbox_context(owner_id: str = "demo") -> str:
     with session() as c:
         convs = c.execute(
             "SELECT cv.id, cv.channel, cv.customer_id, cv.pipeline_stage,"
             " (SELECT text FROM messages m WHERE m.conversation_id = cv.id ORDER BY m.id DESC LIMIT 1) AS last_text"
-            " FROM conversations cv ORDER BY cv.id DESC LIMIT 5"
+            " FROM conversations cv WHERE cv.owner_id = ? ORDER BY cv.id DESC LIMIT 5",
+            (owner_id,),
         ).fetchall()
-        q = dict(c.execute("SELECT status, COUNT(*) n FROM message_queue GROUP BY status").fetchall())
-        sugg = c.execute("SELECT COUNT(*) FROM suggestions").fetchone()[0]
+        q = dict(c.execute(
+            "SELECT q.status, COUNT(*) n FROM message_queue q"
+            " JOIN conversations cv ON cv.id = q.conversation_id"
+            " WHERE cv.owner_id = ? GROUP BY q.status",
+            (owner_id,),
+        ).fetchall())
+        sugg = c.execute(
+            "SELECT COUNT(*) FROM suggestions s JOIN conversations cv ON cv.id = s.conversation_id"
+            " WHERE cv.owner_id = ?",
+            (owner_id,),
+        ).fetchone()[0]
     lines = [f"Очередь сообщений: {q or '{}'}; подсказок создано: {sugg}."]
     for r in convs:
         lines.append(
@@ -90,8 +100,10 @@ def _turn_status(turn_id: int) -> str:
 def process_turn(turn: dict, model: str) -> None:
     turn_id = int(turn["id"])
     channel = str(turn["channel"])
-    session_id = get_setting(f"harness_session:{channel}", "") or None
-    prompt = _PREAMBLE.format(context=_inbox_context(), prompt=turn["prompt"])
+    owner_id = str(turn.get("owner_id") or "demo")
+    session_key = f"harness_session:{owner_id}:{channel}"
+    session_id = get_setting(session_key, "") or None
+    prompt = _PREAMBLE.format(context=_inbox_context(owner_id), prompt=turn["prompt"])
     cmd = build_command(prompt, model, session_id)
     _set_turn(turn_id, status="running", model=model, progress="⏳ Запуск opencode…")
     log.info("turn %s: %s (session=%s)", turn_id, model, session_id)
@@ -148,14 +160,15 @@ def process_turn(turn: dict, model: str) -> None:
     if new_session:
         from .config import set_setting
 
-        set_setting(f"harness_session:{channel}", new_session)
+        set_setting(session_key, new_session)
     known = tokens["input"] + tokens["output"] > 0
     with session() as c:
         c.execute(
-            "INSERT INTO usage_events (category, category_label, provider, model, input_tokens,"
+            "INSERT INTO usage_events (owner_id, category, category_label, provider, model, input_tokens,"
             " output_tokens, cache_read_tokens, cache_write_tokens, tokens_unknown, outcome, duration_ms)"
-            " VALUES ('harness', 'Ход агента', 'opencode', ?, ?, ?, ?, ?, ?, ?, ?)",
+            " VALUES (?, 'harness', 'Ход агента', 'opencode', ?, ?, ?, ?, ?, ?, ?, ?)",
             (
+                owner_id,
                 model,
                 tokens["input"] or None,
                 tokens["output"] or None,
@@ -173,8 +186,8 @@ def process_turn(turn: dict, model: str) -> None:
     if text:
         with session() as c:
             c.execute(
-                "INSERT INTO chat_messages (channel, direction, text) VALUES (?, 'out', ?)",
-                (channel, text),
+                "INSERT INTO chat_messages (owner_id, channel, direction, text) VALUES (?, ?, 'out', ?)",
+                (owner_id, channel, text),
             )
         _set_turn(turn_id, status="done", progress=text[-2000:], error="")
         log.info("turn %s done (%d ms, %d chars)", turn_id, duration_ms, len(text))

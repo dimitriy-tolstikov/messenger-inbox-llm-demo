@@ -37,15 +37,16 @@ def process_batch(limit: int = 20) -> int:
     for item in items:
         qid = int(item["queue_id"])
         conv_id = int(item["conversation_id"])
+        owner_id = str(item.get("owner_id") or "demo")
         try:
-            messages = list_messages(conv_id)
+            messages = list_messages(conv_id, owner_id=owner_id)
             transcript = format_transcript(messages)
             stage = str(item.get("pipeline_stage") or "new")
             result = provider.suggest(transcript, pipeline_stage=stage)
-            save_suggestion(conv_id, qid, result.text, result.provider)
+            save_suggestion(conv_id, qid, result.text, result.provider, owner_id=owner_id)
             if stage == "new" and "?" in (item.get("message_text") or ""):
-                set_pipeline_stage(conv_id, "qualified")
-            set_queue_status(qid, "done", note=f"provider={result.provider}")
+                set_pipeline_stage(conv_id, "qualified", owner_id=owner_id)
+            set_queue_status(qid, "done", note=f"provider={result.provider}", owner_id=owner_id)
             log_event(
                 log, "queue_item_done", queue_id=qid, conversation_id=conv_id,
                 channel=str(item.get("channel") or ""), provider=result.provider,
@@ -61,7 +62,7 @@ def process_batch(limit: int = 20) -> int:
                 error_type=type(exc).__name__,
             )
             log.exception("queue %s failed", qid)
-            set_queue_status(qid, "failed", note=str(exc)[:500])
+            set_queue_status(qid, "failed", note=str(exc)[:500], owner_id=owner_id)
     return done
 
 

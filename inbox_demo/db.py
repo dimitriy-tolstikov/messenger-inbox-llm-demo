@@ -8,6 +8,7 @@ from .config import db_path
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS conversations (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_id TEXT NOT NULL DEFAULT 'demo',
     channel TEXT NOT NULL,
     customer_id TEXT NOT NULL,
     pipeline_stage TEXT NOT NULL DEFAULT 'new'
@@ -16,8 +17,10 @@ CREATE TABLE IF NOT EXISTS conversations (
         CHECK (status IN ('open', 'closed')),
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now')),
-    UNIQUE(channel, customer_id)
+    UNIQUE(owner_id, channel, customer_id)
 );
+CREATE INDEX IF NOT EXISTS idx_conv_owner_updated
+    ON conversations(owner_id, updated_at DESC);
 
 CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -57,6 +60,7 @@ CREATE INDEX IF NOT EXISTS idx_suggestions_conv ON suggestions(conversation_id, 
 
 CREATE TABLE IF NOT EXISTS chat_messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_id TEXT NOT NULL DEFAULT 'demo',
     channel TEXT NOT NULL,
     direction TEXT NOT NULL CHECK (direction IN ('in', 'out')),
     text TEXT NOT NULL,
@@ -64,9 +68,11 @@ CREATE TABLE IF NOT EXISTS chat_messages (
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_chat_channel ON chat_messages(channel, id);
+CREATE INDEX IF NOT EXISTS idx_chat_owner_channel ON chat_messages(owner_id, channel, id);
 
 CREATE TABLE IF NOT EXISTS agent_turns (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_id TEXT NOT NULL DEFAULT 'demo',
     channel TEXT NOT NULL,
     prompt TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'pending'
@@ -79,9 +85,11 @@ CREATE TABLE IF NOT EXISTS agent_turns (
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_turns_status ON agent_turns(status, id);
+CREATE INDEX IF NOT EXISTS idx_turns_owner_status ON agent_turns(owner_id, status, id);
 
 CREATE TABLE IF NOT EXISTS usage_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_id TEXT NOT NULL DEFAULT 'demo',
     category TEXT NOT NULL,
     category_label TEXT NOT NULL DEFAULT '',
     provider TEXT NOT NULL DEFAULT '',
@@ -120,7 +128,64 @@ CREATE TABLE IF NOT EXISTS worker_state (
 
 _MIGRATIONS = (
     "ALTER TABLE suggestions ADD COLUMN anchor_message_id INTEGER REFERENCES messages(id)",
+    "ALTER TABLE chat_messages ADD COLUMN owner_id TEXT NOT NULL DEFAULT 'demo'",
+    "ALTER TABLE agent_turns ADD COLUMN owner_id TEXT NOT NULL DEFAULT 'demo'",
+    "ALTER TABLE usage_events ADD COLUMN owner_id TEXT NOT NULL DEFAULT 'demo'",
 )
+
+_CONVERSATIONS_NEW = """
+CREATE TABLE conversations_new (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_id TEXT NOT NULL DEFAULT 'demo',
+    channel TEXT NOT NULL,
+    customer_id TEXT NOT NULL,
+    pipeline_stage TEXT NOT NULL DEFAULT 'new'
+        CHECK (pipeline_stage IN ('new', 'qualified', 'offer', 'won', 'lost')),
+    status TEXT NOT NULL DEFAULT 'open'
+        CHECK (status IN ('open', 'closed')),
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(owner_id, channel, customer_id)
+)
+"""
+
+
+def _maybe_rebuild_conversations(c: sqlite3.Connection) -> None:
+    """Старая схема conversations без owner_id: пересоздать таблицу с сохранением данных.
+
+    UNIQUE(channel, customer_id) → UNIQUE(owner_id, channel, customer_id) нельзя
+    сделать ALTER'ом, поэтому rebuild. Идемпотентно: свежая БД уже в новой форме.
+    """
+    row = c.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='conversations'"
+    ).fetchone()
+    if row is None:
+        return
+    sql = str(row[0] or "")
+    cols = [r[1] for r in c.execute("PRAGMA table_info(conversations)").fetchall()]
+    if "owner_id" in cols and "UNIQUE(owner_id" in sql.replace(" ", ""):
+        return
+    common = [col for col in ("id", "channel", "customer_id", "pipeline_stage",
+                              "status", "created_at", "updated_at") if col in cols]
+    owner_expr = "owner_id" if "owner_id" in cols else "'demo'"
+    # FK дочерних таблиц ссылаются на conversations(id): переименование после
+    # пересоздания должно сохранить id, иначе FK OFF на время rebuild.
+    c.execute("PRAGMA foreign_keys = OFF")
+    try:
+        c.execute("DROP TABLE IF EXISTS conversations_new")
+        c.execute(_CONVERSATIONS_NEW)
+        c.execute(
+            f"INSERT INTO conversations_new ({', '.join([*common, 'owner_id'])}) "
+            f"SELECT {', '.join([*common, owner_expr])} FROM conversations"
+        )
+        c.execute("DROP TABLE conversations")
+        c.execute("ALTER TABLE conversations_new RENAME TO conversations")
+        c.execute(
+            "CREATE INDEX IF NOT EXISTS idx_conv_owner_updated"
+            " ON conversations(owner_id, updated_at DESC)"
+        )
+    finally:
+        c.execute("PRAGMA foreign_keys = ON")
 
 
 def connect() -> sqlite3.Connection:
@@ -164,6 +229,7 @@ _CONTROL_JOBS = (
 
 def init_db(conn: sqlite3.Connection | None = None) -> None:
     with session(conn) as c:
+        _maybe_rebuild_conversations(c)
         c.executescript(SCHEMA)
         c.executemany(
             "INSERT OR IGNORE INTO control_jobs (id, kind, schedule, text, status)"
