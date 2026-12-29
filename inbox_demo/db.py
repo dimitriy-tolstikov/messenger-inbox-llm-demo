@@ -227,9 +227,23 @@ _CONTROL_JOBS = (
 )
 
 
+def _apply_migrations(c: sqlite3.Connection) -> None:
+    for sql in _MIGRATIONS:
+        try:
+            c.execute(sql)
+        except sqlite3.OperationalError as exc:
+            # duplicate column — уже применена; no such table — свежая БД,
+            # таблицу создаст SCHEMA ниже сразу в новой форме.
+            if "duplicate column" not in str(exc).lower() and "no such table" not in str(exc).lower():
+                raise
+
+
 def init_db(conn: sqlite3.Connection | None = None) -> None:
     with session(conn) as c:
         _maybe_rebuild_conversations(c)
+        # Миграции — ДО SCHEMA: в ней индексы по owner_id, а в существующей БД
+        # колонку добавляет только ALTER выше (no such column на executescript).
+        _apply_migrations(c)
         c.executescript(SCHEMA)
         c.executemany(
             "INSERT OR IGNORE INTO control_jobs (id, kind, schedule, text, status)"
